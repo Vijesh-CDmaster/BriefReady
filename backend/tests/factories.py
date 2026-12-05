@@ -11,9 +11,12 @@ from app.models import (
     MembershipRole,
     Project,
     ProjectStatus,
+    ProjectType,
+    SourceType,
     User,
     Workspace,
     WorkspaceMember,
+    mode_for_type,
 )
 
 
@@ -54,12 +57,18 @@ def make_project(
     creator: User,
     name: str = "Website refresh",
     status: ProjectStatus = ProjectStatus.DRAFT,
+    project_type: ProjectType = ProjectType.GENERAL,
 ) -> Project:
     status_value = status.value if isinstance(status, ProjectStatus) else status
+    type_value = (
+        project_type.value if isinstance(project_type, ProjectType) else project_type
+    )
     project = Project(
         workspace_id=workspace.id,
         name=name,
         status=status_value,
+        project_type=type_value,
+        project_mode=mode_for_type(type_value).value,
         created_by_id=creator.id,
     )
     db.add(project)
@@ -81,6 +90,7 @@ def make_client_request(
         created_by_id=creator.id,
         raw_content=content,
         content_sha256=digest,
+        source=SourceType.ORIGINAL_REQUEST.value,
     )
     db.add(request)
     db.flush()

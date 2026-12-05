@@ -1,5 +1,6 @@
 """FastAPI application entrypoint for BriefReady Studio."""
 
+import secrets
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -9,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.csrf import CSRFMiddleware
+from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.db.session import reset_db_state
 
@@ -33,6 +35,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "SECURITY_SECRET_KEY must be configured in production for CSRF protection."
         )
 
+    if resolved_settings.security_secret_key is None or not (
+        resolved_settings.security_secret_key.get_secret_value()
+    ):
+        # Local development convenience: an ephemeral key keeps CSRF protection
+        # working without requiring a secret in .env. Production is rejected
+        # above, so this can never silently apply to a deployed environment.
+        from pydantic import SecretStr
+
+        resolved_settings.security_secret_key = SecretStr(secrets.token_urlsafe(48))
+
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
@@ -42,6 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=f"{resolved_settings.api_v1_prefix}/redoc",
         lifespan=lifespan,
     )
+
+    app.state.settings = resolved_settings
+    register_error_handlers(app)
 
     # Rejects unsafe cookie-authenticated requests that lack a valid CSRF
     # token. Requests without a session cookie are unaffected.

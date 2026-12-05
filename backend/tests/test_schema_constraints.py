@@ -9,7 +9,14 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import ClientRequest, EvidenceImmutableError, MembershipRole, ProjectStatus
+from app.models import (
+    AuditEventImmutableError,
+    ClientRequest,
+    EvidenceImmutableError,
+    MembershipRole,
+    ProjectStatus,
+)
+from app.modules.audit.service import record_event
 from tests.factories import (
     add_member,
     make_client_request,
@@ -54,8 +61,8 @@ def test_project_status_check_constraint(db: Session) -> None:
         make_project(db, workspace, owner, status="not_a_status")  # type: ignore[arg-type]
     db.rollback()
 
-    project = make_project(db, workspace, owner, status=ProjectStatus.ACTIVE)
-    assert project.status == "active"
+    project = make_project(db, workspace, owner, status=ProjectStatus.ANALYZING)
+    assert project.status == "analyzing"
 
 
 def test_membership_role_check_constraint(db: Session) -> None:
@@ -144,6 +151,68 @@ def test_evidence_soft_delete_and_metadata_update_allowed(db: Session) -> None:
     assert stored is not None
     assert stored.raw_content.startswith("We need")
     assert stored.deleted_at is not None
+
+
+def test_evidence_cannot_be_moved_to_another_workspace(db: Session) -> None:
+    owner = make_user(db)
+    workspace = make_workspace(db, owner)
+    other = make_workspace(db, owner, name="Other", slug="other")
+    request = make_client_request(db, workspace, owner)
+    db.commit()
+
+    request.workspace_id = other.id
+    with pytest.raises(EvidenceImmutableError):
+        db.flush()
+    db.rollback()
+
+
+def test_request_cannot_reference_a_project_in_another_workspace(db: Session) -> None:
+    owner = make_user(db)
+    workspace = make_workspace(db, owner)
+    other = make_workspace(db, owner, name="Other", slug="other")
+    foreign_project = make_project(db, other, owner, name="Foreign")
+    db.commit()
+
+    with pytest.raises(IntegrityError):
+        db.add(
+            ClientRequest(
+                workspace_id=workspace.id,
+                project_id=foreign_project.id,
+                created_by_id=owner.id,
+                raw_content="cross workspace link attempt",
+                content_sha256="a" * 64,
+            )
+        )
+        db.flush()
+    db.rollback()
+
+
+def test_audit_events_are_append_only(db: Session) -> None:
+    owner = make_user(db)
+    workspace = make_workspace(db, owner)
+    project = make_project(db, workspace, owner)
+    event = record_event(
+        db,
+        workspace_id=workspace.id,
+        project_id=project.id,
+        action="created",
+        entity_type="project",
+        entity_id=project.id,
+        actor_user_id=owner.id,
+    )
+    db.commit()
+
+    event.action = "edited"
+    with pytest.raises(AuditEventImmutableError):
+        db.flush()
+    db.rollback()
+
+    stored = db.get(type(event), event.id)
+    assert stored is not None
+    db.delete(stored)
+    with pytest.raises(AuditEventImmutableError):
+        db.flush()
+    db.rollback()
 
 
 def test_foreign_keys_enforced_for_membership(db: Session) -> None:

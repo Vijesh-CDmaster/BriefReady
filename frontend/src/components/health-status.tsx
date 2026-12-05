@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
-  fetchApiHealth,
+  api,
   getApiBaseUrl,
   type HealthCheckResponse,
 } from "@/lib/api";
@@ -22,7 +22,8 @@ export function HealthStatus() {
   useEffect(() => {
     const controller = new AbortController();
 
-    fetchApiHealth(controller.signal)
+    api
+      .health(controller.signal)
       .then((data) => {
         setState({ kind: "loaded", data });
       })

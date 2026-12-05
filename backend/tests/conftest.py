@@ -14,9 +14,11 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from pydantic import SecretStr
+
 from app.core.config import Settings, get_settings
 from app.db.base import Base
-from app.db.session import reset_db_state
+from app.db.session import get_db, reset_db_state
 import app.models  # noqa: F401  (registers all tables on Base.metadata)
 
 
@@ -51,6 +53,38 @@ def engine() -> Iterator[Engine]:
     yield test_engine
     Base.metadata.drop_all(test_engine)
     test_engine.dispose()
+
+
+TEST_SECRET = "test-secret-key-with-enough-entropy"
+
+
+@pytest.fixture
+def test_settings() -> Settings:
+    """Settings for an in-process API test (no .env, deterministic secret)."""
+    return Settings(
+        app_env="test",
+        database_url=None,
+        security_secret_key=SecretStr(TEST_SECRET),
+        cors_origins="http://localhost:3000",
+    )
+
+
+@pytest.fixture
+def api_client(db: Session, test_settings: Settings):
+    """FastAPI test client bound to the isolated in-memory session."""
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(test_settings)
+
+    def _override_db() -> Iterator[Session]:
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    with TestClient(app) as client:
+        yield client
+    app.dependency_overrides.clear()
 
 
 @pytest.fixture
