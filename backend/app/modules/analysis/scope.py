@@ -179,6 +179,8 @@ class AmbiguityFinding:
     decision_required: str
     suggestion: str
     priority: str
+    severity: str = "medium"
+    ambiguity_category: str = "vague_language"
 
 
 @dataclass(frozen=True)
@@ -211,6 +213,41 @@ def _sentence_span(text: str, quote: str) -> tuple[int | None, int | None]:
     return check.char_start, check.char_end
 
 
+#: Maps each vague term to an ambiguity category and a severity rule.
+AMBIGUITY_CATEGORY_BY_TERM: dict[str, str] = {
+    "modern": "unclear_technical_expectations",
+    "premium": "unclear_technical_expectations",
+    "simple": "unclear_scope_boundary",
+    "user-friendly": "unclear_technical_expectations",
+    "secure": "unclear_technical_expectations",
+    "fast": "unclear_technical_expectations",
+    "scalable": "unclear_technical_expectations",
+    "professional": "unclear_technical_expectations",
+    "complete": "unclear_deliverables",
+    "automatic": "unspecified_behavior",
+    "advanced": "unclear_functionality",
+    "seamless": "unclear_technical_expectations",
+    "asap": "unclear_constraints",
+    "soon": "unclear_constraints",
+    "quickly": "unclear_constraints",
+    "attractive": "unclear_technical_expectations",
+}
+
+# Terms whose presence implies missing acceptance criteria rather than vague
+# language are handled by the gap detector; here we keep the mapping simple.
+
+
+def _severity_for_term(term: str, priority: str) -> str:
+    """Deterministic severity from priority + term (documented rule)."""
+    if priority == "blocker":
+        return "critical"
+    if term in {"modern", "premium", "professional", "complete", "attractive"}:
+        return "medium"
+    if priority == "high":
+        return "high"
+    return "low"
+
+
 def detect_ambiguities(text: str) -> list[AmbiguityFinding]:
     """Lexical ambiguity detection over the preserved source, verbatim quotes only."""
     findings: list[AmbiguityFinding] = []
@@ -228,6 +265,8 @@ def detect_ambiguities(text: str) -> list[AmbiguityFinding]:
             priority = "blocker" if term in {"asap", "soon", "quickly"} else "high"
             if term in {"modern", "premium", "professional", "complete"}:
                 priority = "medium"
+            category = AMBIGUITY_CATEGORY_BY_TERM.get(term, "vague_language")
+            severity = _severity_for_term(term, priority)
             findings.append(
                 AmbiguityFinding(
                     phrase=term,
@@ -237,6 +276,8 @@ def detect_ambiguities(text: str) -> list[AmbiguityFinding]:
                     decision_required=decision,
                     suggestion=suggestion,
                     priority=priority,
+                    severity=severity,
+                    ambiguity_category=category,
                 )
             )
     return findings

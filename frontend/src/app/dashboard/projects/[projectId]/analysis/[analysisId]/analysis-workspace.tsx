@@ -30,6 +30,7 @@ import {
   getAnalysis,
   listScope,
   listSources,
+  reviewScopeFinding,
   resolveScopeFinding,
   reverifyRequirement,
   sourceIdOf,
@@ -114,7 +115,13 @@ export default function AnalysisWorkspace({
   const [scopeLoading, setScopeLoading] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeReason, setScopeReason] = useState<string>("");
+  const [scopeDismissReason, setScopeDismissReason] = useState<string>("");
+  const [scopeKindFilter, setScopeKindFilter] = useState<string>("all");
+  const [scopeSeverityFilter, setScopeSeverityFilter] = useState<string>("all");
+  const [scopeStatusFilter, setScopeStatusFilter] = useState<string>("all");
+  const [scopeCategoryFilter, setScopeCategoryFilter] = useState<string>("all");
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [manualStatement, setManualStatement] = useState<string>("");
   const [manualCategory, setManualCategory] = useState<string>("functional");
   const [manualStatus, setManualStatus] = useState<string>("unclear");
@@ -327,14 +334,20 @@ export default function AnalysisWorkspace({
     setScopeLoading(true);
     setScopeError(null);
     try {
-      const list = await listScope(projectId);
+      const list = await listScope(
+        projectId,
+        scopeKindFilter === "all" ? undefined : scopeKindFilter,
+        scopeStatusFilter === "all" ? undefined : scopeStatusFilter,
+        scopeCategoryFilter === "all" ? undefined : scopeCategoryFilter,
+        scopeSeverityFilter === "all" ? undefined : scopeSeverityFilter,
+      );
       setScopeFindings(list.items);
     } catch (cause) {
       setScopeError(cause instanceof Error ? cause.message : "Could not load scope findings");
     } finally {
       setScopeLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, scopeKindFilter, scopeStatusFilter, scopeCategoryFilter, scopeSeverityFilter]);
 
   const runScopeDetect = async () => {
     setScopeLoading(true);
@@ -380,6 +393,45 @@ export default function AnalysisWorkspace({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (run) void loadScope();
   }, [run, loadScope]);
+
+  const startReviewFinding = async (finding: ScopeFinding) => {
+    setReviewingId(finding.id);
+    try {
+      const updated = await reviewScopeFinding(finding.id);
+      setScopeFindings((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      toast.success("Review started.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not start review");
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const dismissFinding = async (finding: ScopeFinding) => {
+    if (scopeDismissReason.trim().length < 3) {
+      toast.error("Enter a dismissal reason (at least 3 characters).");
+      return;
+    }
+    setResolvingId(finding.id);
+    try {
+      const updated = await resolveScopeFinding(
+        finding.id,
+        "dismissed",
+        scopeDismissReason.trim(),
+      );
+      setScopeFindings((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setScopeDismissReason("");
+      toast.success("Finding dismissed.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not dismiss");
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   const createManual = async () => {
     if (!run || !source) return;
@@ -930,6 +982,61 @@ export default function AnalysisWorkspace({
                 Ambiguities, missing decisions and conflicts over the preserved
                 request. Findings are advisory and never confirm a requirement.
               </CardDescription>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <select
+                  value={scopeKindFilter}
+                  onChange={(e) => setScopeKindFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by kind"
+                >
+                  <option value="all">All kinds</option>
+                  <option value="ambiguity">Ambiguity</option>
+                  <option value="gap">Gap</option>
+                  <option value="conflict">Conflict</option>
+                  <option value="risk">Risk</option>
+                </select>
+                <select
+                  value={scopeStatusFilter}
+                  onChange={(e) => setScopeStatusFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by status"
+                >
+                  <option value="all">All statuses</option>
+                  <option value="open">Open</option>
+                  <option value="under_review">Under review</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="dismissed">Dismissed</option>
+                </select>
+                <select
+                  value={scopeSeverityFilter}
+                  onChange={(e) => setScopeSeverityFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by severity"
+                >
+                  <option value="all">All severities</option>
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+                <select
+                  value={scopeCategoryFilter}
+                  onChange={(e) => setScopeCategoryFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by category"
+                >
+                  <option value="all">All categories</option>
+                  <option value="unclear_functionality">Unclear functionality</option>
+                  <option value="vague_language">Vague language</option>
+                  <option value="missing_acceptance_criteria">Missing acceptance criteria</option>
+                  <option value="unclear_scope_boundary">Unclear scope boundary</option>
+                  <option value="unspecified_behavior">Unspecified behavior</option>
+                  <option value="unclear_roles_permissions">Unclear roles/permissions</option>
+                  <option value="unclear_deliverables">Unclear deliverables</option>
+                  <option value="unclear_technical_expectations">Unclear technical expectations</option>
+                  <option value="unclear_constraints">Unclear constraints</option>
+                </select>
+              </div>
             </CardHeader>
             <CardContent className="space-y-3">
               {scopeError ? (
@@ -939,8 +1046,7 @@ export default function AnalysisWorkspace({
               ) : null}
               {scopeFindings.length === 0 && !scopeLoading ? (
                 <p className="text-sm text-muted-foreground">
-                  No findings yet. Run detection to surface ambiguities, gaps and
-                  conflicts.
+                  No findings match these filters.
                 </p>
               ) : null}
               <ul className="space-y-2">
@@ -953,14 +1059,21 @@ export default function AnalysisWorkspace({
                       <Badge variant="outline" className="uppercase text-[10px]">
                         {finding.kind}
                       </Badge>
-                      <Badge
-                        variant={
-                          finding.priority === "blocker" ? "destructive" : "secondary"
-                        }
-                        className="text-[10px]"
-                      >
-                        {finding.priority}
-                      </Badge>
+                      {finding.severity ? (
+                        <Badge
+                          variant={
+                            finding.severity === "critical" ? "destructive" : "secondary"
+                          }
+                          className="text-[10px]"
+                        >
+                          {finding.severity}
+                        </Badge>
+                      ) : null}
+                      {finding.ambiguity_category ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          {finding.ambiguity_category}
+                        </Badge>
+                      ) : null}
                       <span className="font-medium">{finding.title}</span>
                       {finding.status !== "open" ? (
                         <Badge variant="outline" className="text-[10px]">
@@ -974,7 +1087,58 @@ export default function AnalysisWorkspace({
                         “{finding.quote}”
                       </p>
                     ) : null}
+                    {finding.requirement_id ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Related requirement: {finding.requirement_id}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs text-muted-foreground italic">
+                        No linked requirement (unlinked finding).
+                      </p>
+                    )}
                     {finding.status === "open" ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={reviewingId === finding.id}
+                          onClick={() => void startReviewFinding(finding)}
+                        >
+                          Start review
+                        </Button>
+                        <Input
+                          value={scopeReason}
+                          onChange={(e) => setScopeReason(e.target.value)}
+                          placeholder="Resolution reason…"
+                          className="h-8 max-w-xs text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={resolvingId === finding.id}
+                          onClick={() => void resolveFinding(finding)}
+                        >
+                          Resolve
+                        </Button>
+                        <Input
+                          value={scopeDismissReason}
+                          onChange={(e) => setScopeDismissReason(e.target.value)}
+                          placeholder="Dismissal reason…"
+                          className="h-8 max-w-xs text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive"
+                          disabled={resolvingId === finding.id}
+                          onClick={() => void dismissFinding(finding)}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    ) : finding.status === "under_review" ? (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <Input
                           value={scopeReason}
@@ -990,6 +1154,21 @@ export default function AnalysisWorkspace({
                           onClick={() => void resolveFinding(finding)}
                         >
                           Resolve
+                        </Button>
+                        <Input
+                          value={scopeDismissReason}
+                          onChange={(e) => setScopeDismissReason(e.target.value)}
+                          placeholder="Dismissal reason…"
+                          className="h-8 max-w-xs text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive"
+                          disabled={resolvingId === finding.id}
+                          onClick={() => void dismissFinding(finding)}
+                        >
+                          Dismiss
                         </Button>
                       </div>
                     ) : finding.resolution_reason ? (

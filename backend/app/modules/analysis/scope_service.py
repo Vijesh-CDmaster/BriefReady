@@ -9,9 +9,22 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ClientRequest, Project
+from app.models import ClientRequest, Project, Requirement, User
+from app.models.audit_event import AuditEvent
 from app.models.scope import ScopeFinding
 from app.modules.analysis.scope import build_report
+from app.modules.audit.service import record_event
+
+
+FINDING_ENTITY = "scope_finding"
+
+# Valid lifecycle transitions (Milestone 2).
+VALID_TRANSITIONS: dict[str, set[str]] = {
+    "open": {"under_review", "resolved", "dismissed"},
+    "under_review": {"resolved", "dismissed", "open"},
+    "resolved": set(),
+    "dismissed": set(),
+}
 
 
 def _fingerprint(kind: str, key: str) -> str:
@@ -25,8 +38,43 @@ def _existing(db: Session, project_id: uuid.UUID) -> dict[str, ScopeFinding]:
     return {row.fingerprint: row for row in rows}
 
 
+def _priority_to_severity(priority: str) -> str:
+    return {"blocker": "critical", "high": "high", "medium": "medium", "low": "low"}.get(
+        priority, "medium"
+    )
+
+
+def _link_requirement(
+    db: Session, project_id: uuid.UUID, quote: str | None
+) -> uuid.UUID | None:
+    """Best-effort link to a requirement whose statement overlaps the finding.
+
+    Only links when the finding's quote sentence is a substring of a
+    requirement statement (or vice versa). Returns None otherwise so we never
+    fabricate a relationship.
+    """
+    if not quote:
+        return None
+    lowered = quote.strip().lower()
+    if len(lowered) < 8:
+        return None
+    requirements = db.scalars(
+        select(Requirement).where(Requirement.project_id == project_id)
+    ).all()
+    for req in requirements:
+        stmt = (req.statement or "").lower()
+        if lowered in stmt or stmt in lowered:
+            return req.id
+    return None
+
+
 def detect_and_store(
-    db: Session, project: Project, source: ClientRequest, requirements: list[str]
+    db: Session,
+    project: Project,
+    source: ClientRequest,
+    requirements: list[str],
+    *,
+    actor_user_id: uuid.UUID | None = None,
 ) -> list[ScopeFinding]:
     """Run deterministic detection and upsert findings without duplicating them.
 
@@ -48,6 +96,9 @@ def detect_and_store(
         char_start: int | None = None,
         char_end: int | None = None,
         extra: dict | None = None,
+        ambiguity_category: str | None = None,
+        severity: str | None = None,
+        requirement_id: uuid.UUID | None = None,
     ) -> ScopeFinding:
         print_key = _fingerprint(kind, key)
         finding = known.get(print_key)
@@ -57,6 +108,7 @@ def detect_and_store(
                 source_request_id=source.id,
                 kind=kind,
                 priority=priority,
+                severity=severity or _priority_to_severity(priority),
                 title=title[:200],
                 detail=detail,
                 quote=quote,
@@ -64,18 +116,43 @@ def detect_and_store(
                 char_end=char_end,
                 fingerprint=print_key,
                 extra=extra,
+                ambiguity_category=ambiguity_category,
+                requirement_id=requirement_id,
                 status="open",
             )
             db.add(finding)
+            db.flush()
             known[print_key] = finding
+            if actor_user_id is not None:
+                record_event(
+                    db,
+                    workspace_id=project.workspace_id,
+                    action="finding_created",
+                    entity_type=FINDING_ENTITY,
+                    entity_id=finding.id,
+                    actor_user_id=actor_user_id,
+                    project_id=project.id,
+                    new_value={
+                        "kind": kind,
+                        "priority": priority,
+                        "severity": finding.severity,
+                        "ambiguity_category": ambiguity_category,
+                        "requirement_id": str(requirement_id) if requirement_id else None,
+                    },
+                )
         else:
             # Keep the finding current but never undo a human decision.
             finding.priority = priority
             finding.detail = detail
+            if finding.status == "open":
+                finding.severity = severity or _priority_to_severity(priority)
+                finding.ambiguity_category = ambiguity_category
+                finding.requirement_id = finding.requirement_id or requirement_id
         stored.append(finding)
         return finding
 
     for item in report.ambiguities:
+        rid = _link_requirement(db, project.id, item.quote)
         upsert(
             kind="ambiguity",
             key=f"{item.phrase}:{item.char_start}",
@@ -86,9 +163,14 @@ def detect_and_store(
             char_start=item.char_start,
             char_end=item.char_end,
             extra={"phrase": item.phrase, "suggestion": item.suggestion},
+            ambiguity_category=item.ambiguity_category,
+            severity=item.severity,
+            requirement_id=rid,
         )
 
     for gap in report.gaps:
+        # Map gap keys to ambiguity-ish categories for filtering consistency.
+        gap_category = "unclear_deliverables" if gap.key in {"deliverables"} else None
         upsert(
             kind="gap",
             key=gap.key,
@@ -96,6 +178,7 @@ def detect_and_store(
             detail=gap.why_it_matters,
             priority="high" if gap.key in {"deliverables", "deadline"} else "medium",
             extra={"decision_key": gap.key},
+            ambiguity_category=gap_category,
         )
 
     for index, conflict in enumerate(report.conflicts):
@@ -106,6 +189,8 @@ def detect_and_store(
             detail=conflict.summary,
             priority="blocker",
             extra=conflict.payload,
+            ambiguity_category="unclear_scope_boundary",
+            severity="critical",
         )
 
     db.flush()
@@ -118,25 +203,94 @@ def list_findings(
     *,
     kind: str | None = None,
     status: str | None = None,
+    category: str | None = None,
+    severity: str | None = None,
+    requirement_id: uuid.UUID | None = None,
 ) -> list[ScopeFinding]:
     stmt = select(ScopeFinding).where(ScopeFinding.project_id == project_id)
     if kind:
         stmt = stmt.where(ScopeFinding.kind == kind)
     if status:
         stmt = stmt.where(ScopeFinding.status == status)
+    if category:
+        stmt = stmt.where(ScopeFinding.ambiguity_category == category)
+    if severity:
+        stmt = stmt.where(ScopeFinding.severity == severity)
+    if requirement_id:
+        stmt = stmt.where(ScopeFinding.requirement_id == requirement_id)
     stmt = stmt.order_by(
-        ScopeFinding.priority.desc(), ScopeFinding.detected_at.desc()
+        ScopeFinding.severity.desc().nullslast(),
+        ScopeFinding.priority.desc(),
+        ScopeFinding.detected_at.desc(),
     )
     return list(db.scalars(stmt).all())
 
 
+def _ensure_transition(current: str, target: str) -> None:
+    if target not in VALID_TRANSITIONS.get(current, set()):
+        raise ValueError(
+            f"Invalid finding lifecycle transition: {current} -> {target}"
+        )
+
+
+def start_review(
+    db: Session,
+    finding: ScopeFinding,
+    *,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None = None,
+) -> ScopeFinding:
+    _ensure_transition(finding.status, "under_review")
+    finding.status = "under_review"
+    finding.reviewed_by_id = user_id
+    finding.reviewed_at = datetime.now(timezone.utc)
+    db.flush()
+    record_event(
+        db,
+        workspace_id=workspace_id,
+        action="finding_review_started",
+        entity_type=FINDING_ENTITY,
+        entity_id=finding.id,
+        actor_user_id=user_id,
+        project_id=project_id or finding.project_id,
+        old_value={"status": "open"},
+        new_value={"status": "under_review"},
+    )
+    return finding
+
+
 def resolve(
-    db: Session, finding: ScopeFinding, *, status: str, reason: str, user_id: uuid.UUID
+    db: Session,
+    finding: ScopeFinding,
+    *,
+    status: str,
+    reason: str,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
 ) -> ScopeFinding:
     """Record a human resolution. Findings never confirm requirements."""
+    if len(reason.strip()) < 3:
+        raise ValueError("A resolution or dismissal requires a reason of at least 3 characters.")
+    _ensure_transition(finding.status, status)
+    old_status = finding.status
     finding.status = status
-    finding.resolution_reason = reason
+    finding.resolution_reason = reason.strip()
     finding.resolved_by_id = user_id
     finding.resolved_at = datetime.now(timezone.utc)
     db.flush()
+    if workspace_id is not None:
+        record_event(
+            db,
+            workspace_id=workspace_id,
+            action="finding_resolved" if status == "resolved" else "finding_dismissed",
+            entity_type=FINDING_ENTITY,
+            entity_id=finding.id,
+            actor_user_id=user_id,
+            project_id=project_id or finding.project_id,
+            old_value={"status": old_status},
+            new_value={"status": status},
+            reason=reason.strip(),
+        )
     return finding

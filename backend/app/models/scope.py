@@ -24,8 +24,22 @@ from app.db.base import Base, TimestampMixin
 from app.models.enums import sql_in_clause
 
 FINDING_KINDS = ("ambiguity", "gap", "conflict", "risk")
-FINDING_STATUSES = ("open", "resolved", "dismissed")
+FINDING_STATUSES = ("open", "under_review", "resolved", "dismissed")
 FINDING_PRIORITIES = ("blocker", "high", "medium", "low")
+#: Severity levels for ambiguity intelligence (Milestone 2).
+FINDING_SEVERITIES = ("critical", "high", "medium", "low")
+#: Extensible ambiguity categories (Milestone 2).
+AMBIGUITY_CATEGORIES = (
+    "unclear_functionality",
+    "vague_language",
+    "missing_acceptance_criteria",
+    "unclear_scope_boundary",
+    "unspecified_behavior",
+    "unclear_roles_permissions",
+    "unclear_deliverables",
+    "unclear_technical_expectations",
+    "unclear_constraints",
+)
 
 
 class ScopeFinding(Base, TimestampMixin):
@@ -42,11 +56,24 @@ class ScopeFinding(Base, TimestampMixin):
         CheckConstraint(
             sql_in_clause("priority", FINDING_PRIORITIES), name="priority"
         ),
+        CheckConstraint(
+            "severity IS NULL OR severity IN ('critical','high','medium','low')",
+            name="severity",
+        ),
+        CheckConstraint(
+            "ambiguity_category IS NULL OR ambiguity_category IN "
+            "('unclear_functionality','vague_language','missing_acceptance_criteria',"
+            "'unclear_scope_boundary','unspecified_behavior','unclear_roles_permissions',"
+            "'unclear_deliverables','unclear_technical_expectations','unclear_constraints')",
+            name="ambiguity_category",
+        ),
         UniqueConstraint(
             "project_id", "fingerprint", name="uq_scope_findings_fingerprint"
         ),
         Index("ix_scope_findings_project_id", "project_id"),
         Index("ix_scope_findings_kind", "project_id", "kind"),
+        Index("ix_scope_findings_requirement_id", "requirement_id"),
+        Index("ix_scope_findings_severity", "project_id", "severity"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -64,6 +91,16 @@ class ScopeFinding(Base, TimestampMixin):
     )
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
     priority: Mapped[str] = mapped_column(String(10), nullable=False, default="medium")
+    #: Severity for ambiguity intelligence (critical/high/medium/low).
+    severity: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    #: Ambiguity category (only set for kind='ambiguity').
+    ambiguity_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: Related requirement, when a reliable link exists.
+    requirement_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("requirements.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     detail: Mapped[str] = mapped_column(Text, nullable=False)
     #: The verbatim quotation the finding is derived from, when there is one.
@@ -81,6 +118,13 @@ class ScopeFinding(Base, TimestampMixin):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Who started the review and when (under_review).
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     detected_at: Mapped[datetime] = mapped_column(

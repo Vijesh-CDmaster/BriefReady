@@ -18,6 +18,11 @@ class FindingResponse(BaseModel):
     )
     kind: str
     priority: str
+    severity: str | None = None
+    ambiguity_category: str | None = None
+    requirement_id: uuid.UUID | None = None
+    reviewed_by_id: uuid.UUID | None = None
+    reviewed_at: datetime | None = None
     title: str
     detail: str
     quote: str | None

@@ -306,12 +306,17 @@ export interface ScopeFinding {
   source_id: string | null;
   kind: "ambiguity" | "gap" | "conflict" | "risk";
   priority: "blocker" | "high" | "medium" | "low";
+  severity: "critical" | "high" | "medium" | "low" | null;
+  ambiguity_category: string | null;
+  requirement_id: string | null;
+  reviewed_by_id: string | null;
+  reviewed_at: string | null;
   title: string;
   detail: string;
   quote: string | null;
   char_start: number | null;
   char_end: number | null;
-  status: "open" | "resolved" | "dismissed";
+  status: "open" | "under_review" | "resolved" | "dismissed";
   resolution_reason: string | null;
   resolved_at: string | null;
   detected_at: string;
@@ -343,14 +348,30 @@ export function listScope(
   projectId: string,
   kind?: string,
   status?: string,
+  category?: string,
+  severity?: string,
+  requirementId?: string,
 ): Promise<ScopeFindingList> {
   const params = new URLSearchParams();
   if (kind) params.set("kind", kind);
   if (status) params.set("status", status);
+  if (category) params.set("category", category);
+  if (severity) params.set("severity", severity);
+  if (requirementId) params.set("requirement_id", requirementId);
   const qs = params.toString();
   return request<ScopeFindingList>(
     `/projects/${projectId}/scope${qs ? `?${qs}` : ""}`,
   );
+}
+
+export function getScopeFinding(findingId: string): Promise<ScopeFinding> {
+  return request<ScopeFinding>(`/scope-findings/${findingId}`);
+}
+
+export function reviewScopeFinding(findingId: string): Promise<ScopeFinding> {
+  return request<ScopeFinding>(`/scope-findings/${findingId}/review`, {
+    method: "POST",
+  });
 }
 
 export function getScopeSummary(projectId: string): Promise<ScopeSummary> {
