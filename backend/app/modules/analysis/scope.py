@@ -197,6 +197,8 @@ class Finding:
     kind: str
     summary: str
     payload: dict[str, object] = field(default_factory=dict)
+    category: str | None = None
+    severity: str | None = None
 
 
 @dataclass
@@ -416,40 +418,121 @@ def detect_gaps(text: str, project_type: str | None, requirements: list[str]) ->
     return gaps
 
 
-def detect_conflicts(text: str) -> list[Finding]:
-    """Contradictions that are provable from the text itself (not inferred)."""
+#: Conflict categories (Milestone 4).
+CONFLICT_CATEGORIES: tuple[str, ...] = (
+    "conflicting_deadlines",
+    "conflicting_budget",
+    "conflicting_functional_requirements",
+    "conflicting_scope_boundaries",
+    "conflicting_technical_constraints",
+    "conflicting_performance_expectations",
+    "conflicting_deliverables",
+    "conflicting_permissions",
+    "contradictory_requirements",
+)
+
+
+def _money_tokens(text: str) -> list[tuple[str, str]]:
+    """Collect (amount, sentence) pairs for budget-like figures."""
+    out: list[tuple[str, str]] = []
+    for sentence in _sentences(text):
+        for match in re.finditer(
+            r"(?<![\w])(?:₹|rs\.?|inr|\$|€|£)\s*\d[\d,]*(?:\.\d+)?", sentence, re.I
+        ):
+            out.append((match.group(0).strip(), sentence))
+    return out
+
+
+def _contradiction_markers(a: str, b: str) -> tuple[str, str] | None:
+    """Return the opposing marker pair if two statements contradict."""
+    la, lb = a.lower(), b.lower()
+    for positive, negative in (
+        ("must have", "must not"),
+        ("include", "exclude"),
+        ("required", "not required"),
+        ("needed", "not needed"),
+        ("include", "must not"),
+        ("must include", "must not include"),
+        ("will", "will not"),
+        ("supports", "does not support"),
+    ):
+        if (positive in la and negative in lb) or (negative in la and positive in lb):
+            return (positive, negative)
+    return None
+
+
+def _shared_significant_token(a: str, b: str) -> bool:
+    """True when two statements share a meaningful word (not just stopwords)."""
+    stopwords = {"the", "a", "an", "and", "or", "to", "of", "in", "for", "with", "is", "are"}
+    ta = {w for w in re.findall(r"[a-z]{4,}", a.lower()) if w not in stopwords}
+    tb = {w for w in re.findall(r"[a-z]{4,}", b.lower()) if w not in stopwords}
+    return bool(ta & tb)
+
+
+def detect_conflicts(
+    text: str, requirements: list[str] | None = None
+) -> list[Finding]:
+    """Contradictions provable from the text or requirement set (not inferred)."""
     findings: list[Finding] = []
     sentences = _sentences(text)
 
+    # Conflicting deadlines / dates.
     dates: list[tuple[str, str]] = []
     for sentence in sentences:
         for match in re.finditer(
             r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2})\b", sentence
         ):
             dates.append((match.group(0), sentence))
-    if len({value for value, _ in dates}) > 1:
+    distinct_dates = {value for value, _ in dates}
+    if len(distinct_dates) > 1:
         findings.append(
             Finding(
-                kind="deadline",
+                kind="conflict",
                 summary="More than one delivery date appears in the request.",
                 payload={
                     "statements": [{"date": value, "quote": quote} for value, quote in dates],
                     "question": "Which delivery date is the agreed one?",
+                    "first_statement": dates[0][1] if dates else None,
+                    "second_statement": dates[1][1] if len(dates) > 1 else None,
                 },
+                category="conflicting_deadlines",
+                severity="high",
             )
         )
 
+    # Conflicting budget figures.
+    money = _money_tokens(text)
+    distinct_money = {value for value, _ in money}
+    if len(distinct_money) > 1:
+        findings.append(
+            Finding(
+                kind="conflict",
+                summary="More than one budget figure appears in the request.",
+                payload={
+                    "statements": [{"amount": value, "quote": quote} for value, quote in money],
+                    "question": "Which budget is the agreed one?",
+                    "first_statement": money[0][1] if money else None,
+                    "second_statement": money[1][1] if len(money) > 1 else None,
+                },
+                category="conflicting_budget",
+                severity="high",
+            )
+        )
+
+    # Contradictory scope markers.
     lowered = text.lower()
     for positive, negative in (
         ("must have", "must not"),
         ("include", "exclude"),
         ("required", "not required"),
         ("needed", "not needed"),
+        ("include", "must not"),
+        ("must include", "must not include"),
     ):
         if positive in lowered and negative in lowered:
             findings.append(
                 Finding(
-                    kind="scope",
+                    kind="conflict",
                     summary=f"The request both asks for and rules out work ('{positive}' vs '{negative}').",
                     payload={
                         "statements": [
@@ -457,9 +540,49 @@ def detect_conflicts(text: str) -> list[Finding]:
                             {"marker": negative, "quote": _first_line(text, negative)},
                         ],
                         "question": "Which of these is in scope?",
+                        "first_statement": _first_line(text, positive),
+                        "second_statement": _first_line(text, negative),
                     },
+                    category="conflicting_scope_boundaries",
+                    severity="high",
                 )
             )
+
+    # Contradictions between supplied requirements (best-effort, reviewable).
+    if requirements:
+        reqs = [r for r in requirements if r and r.strip()]
+        seen_pairs: set[tuple[int, int]] = set()
+        for i in range(len(reqs)):
+            for j in range(i + 1, len(reqs)):
+                if (i, j) in seen_pairs:
+                    continue
+                markers = _contradiction_markers(reqs[i], reqs[j])
+                if markers is None:
+                    continue
+                if not _shared_significant_token(reqs[i], reqs[j]):
+                    continue
+                seen_pairs.add((i, j))
+                findings.append(
+                    Finding(
+                        kind="conflict",
+                        summary=(
+                            f"Requirements contradict each other "
+                            f"('{markers[0]}' vs '{markers[1]}')."
+                        ),
+                        payload={
+                            "statements": [
+                                {"quote": reqs[i]},
+                                {"quote": reqs[j]},
+                            ],
+                            "question": "Which requirement is correct?",
+                            "first_statement": reqs[i],
+                            "second_statement": reqs[j],
+                            "requirement_indices": [i, j],
+                        },
+                        category="conflicting_functional_requirements",
+                        severity="high",
+                    )
+                )
     return findings
 
 
@@ -477,5 +600,5 @@ def build_report(
     report = ScopeReport()
     report.ambiguities = detect_ambiguities(text)
     report.gaps = detect_gaps(text, project_type, requirements)
-    report.conflicts = detect_conflicts(text)
+    report.conflicts = detect_conflicts(text, requirements)
     return report

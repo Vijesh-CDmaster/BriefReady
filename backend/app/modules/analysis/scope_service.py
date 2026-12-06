@@ -101,6 +101,8 @@ def detect_and_store(
         severity: str | None = None,
         requirement_id: uuid.UUID | None = None,
         importance: str | None = None,
+        conflict_category: str | None = None,
+        related_requirement_id: uuid.UUID | None = None,
     ) -> ScopeFinding:
         print_key = _fingerprint(kind, key)
         finding = known.get(print_key)
@@ -121,6 +123,8 @@ def detect_and_store(
                 ambiguity_category=ambiguity_category,
                 requirement_id=requirement_id,
                 importance=importance,
+                conflict_category=conflict_category,
+                related_requirement_id=related_requirement_id,
                 status="open",
             )
             db.add(finding)
@@ -153,6 +157,10 @@ def detect_and_store(
                 finding.requirement_id = finding.requirement_id or requirement_id
                 if finding.importance is None:
                     finding.importance = importance
+                if finding.conflict_category is None:
+                    finding.conflict_category = conflict_category
+                if finding.related_requirement_id is None:
+                    finding.related_requirement_id = related_requirement_id
         stored.append(finding)
         return finding
 
@@ -189,15 +197,26 @@ def detect_and_store(
         )
 
     for index, conflict in enumerate(report.conflicts):
+        first_stmt = conflict.payload.get("first_statement")
+        second_stmt = conflict.payload.get("second_statement")
+        first_rid = _link_requirement(db, project.id, first_stmt if isinstance(first_stmt, str) else None)
+        second_rid = _link_requirement(db, project.id, second_stmt if isinstance(second_stmt, str) else None)
+        if first_rid is None and isinstance(first_stmt, str):
+            # try matching by requirement statement containment
+            first_rid = _link_requirement(db, project.id, first_stmt)
+        cat = conflict.category or "contradictory_requirements"
         upsert(
             kind="conflict",
-            key=f"{conflict.kind}:{index}:{conflict.summary[:40]}",
-            title=f"Conflict: {conflict.kind}",
+            key=f"{cat}:{index}:{conflict.summary[:40]}",
+            title=f"Conflict: {cat}",
             detail=conflict.summary,
             priority="blocker",
             extra=conflict.payload,
             ambiguity_category="unclear_scope_boundary",
-            severity="critical",
+            severity=conflict.severity or "high",
+            requirement_id=first_rid,
+            related_requirement_id=second_rid,
+            conflict_category=cat,
         )
 
     db.flush()
@@ -221,7 +240,14 @@ def list_findings(
     if status:
         stmt = stmt.where(ScopeFinding.status == status)
     if category:
-        stmt = stmt.where(ScopeFinding.ambiguity_category == category)
+        from sqlalchemy import or_
+
+        stmt = stmt.where(
+            or_(
+                ScopeFinding.ambiguity_category == category,
+                ScopeFinding.conflict_category == category,
+            )
+        )
     if severity:
         stmt = stmt.where(ScopeFinding.severity == severity)
     if importance:

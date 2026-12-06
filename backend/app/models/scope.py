@@ -42,6 +42,18 @@ AMBIGUITY_CATEGORIES = (
     "unclear_technical_expectations",
     "unclear_constraints",
 )
+#: Extensible conflict categories (Milestone 4).
+CONFLICT_CATEGORIES = (
+    "conflicting_deadlines",
+    "conflicting_budget",
+    "conflicting_functional_requirements",
+    "conflicting_scope_boundaries",
+    "conflicting_technical_constraints",
+    "conflicting_performance_expectations",
+    "conflicting_deliverables",
+    "conflicting_permissions",
+    "contradictory_requirements",
+)
 
 
 class ScopeFinding(Base, TimestampMixin):
@@ -73,6 +85,15 @@ class ScopeFinding(Base, TimestampMixin):
             "importance IS NULL OR importance IN ('required','recommended','optional','not_applicable')",
             name="importance",
         ),
+        CheckConstraint(
+            "conflict_category IS NULL OR conflict_category IN "
+            "('conflicting_deadlines','conflicting_budget',"
+            "'conflicting_functional_requirements','conflicting_scope_boundaries',"
+            "'conflicting_technical_constraints','conflicting_performance_expectations',"
+            "'conflicting_deliverables','conflicting_permissions',"
+            "'contradictory_requirements')",
+            name="conflict_category",
+        ),
         UniqueConstraint(
             "project_id", "fingerprint", name="uq_scope_findings_fingerprint"
         ),
@@ -81,6 +102,7 @@ class ScopeFinding(Base, TimestampMixin):
         Index("ix_scope_findings_requirement_id", "requirement_id"),
         Index("ix_scope_findings_severity", "project_id", "severity"),
         Index("ix_scope_findings_importance", "project_id", "importance"),
+        Index("ix_scope_findings_related_requirement_id", "related_requirement_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -105,6 +127,14 @@ class ScopeFinding(Base, TimestampMixin):
     #: Information importance for missing-information findings (Milestone 3).
     #: required | recommended | optional | not_applicable.
     importance: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    #: Conflict category (only set for kind='conflict'). Milestone 4.
+    conflict_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: Second related requirement for conflicts (first is requirement_id).
+    related_requirement_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("requirements.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     #: Related requirement, when a reliable link exists.
     requirement_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),

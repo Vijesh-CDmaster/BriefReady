@@ -308,7 +308,9 @@ export interface ScopeFinding {
   priority: "blocker" | "high" | "medium" | "low";
   severity: "critical" | "high" | "medium" | "low" | null;
   ambiguity_category: string | null;
+  conflict_category: string | null;
   importance: "required" | "recommended" | "optional" | "not_applicable" | null;
+  related_requirement_id: string | null;
   requirement_id: string | null;
   reviewed_by_id: string | null;
   reviewed_at: string | null;

@@ -118,6 +118,8 @@ export default function AnalysisWorkspace({
   const [missingReason, setMissingReason] = useState<string>("");
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [changingImportanceId, setChangingImportanceId] = useState<string | null>(null);
+  const [conflictStatusFilter, setConflictStatusFilter] = useState<string>("all");
+  const [conflictCategoryFilter, setConflictCategoryFilter] = useState<string>("all");
 
   const missingFindings = useMemo(
     () =>
@@ -141,6 +143,22 @@ export default function AnalysisWorkspace({
         (f) => f.kind === "gap" && (f.status === "open" || f.status === "under_review"),
       ).length,
     [scopeFindings],
+  );
+
+  const conflictFindings = useMemo(
+    () =>
+      scopeFindings.filter((f) => {
+        if (f.kind !== "conflict") return false;
+        if (conflictStatusFilter !== "all" && f.status !== conflictStatusFilter)
+          return false;
+        if (
+          conflictCategoryFilter !== "all" &&
+          (f.conflict_category ?? "") !== conflictCategoryFilter
+        )
+          return false;
+        return true;
+      }),
+    [scopeFindings, conflictStatusFilter, conflictCategoryFilter],
   );
   const [scopeLoading, setScopeLoading] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
@@ -1385,6 +1403,199 @@ export default function AnalysisWorkspace({
                       ) : null}
                     </li>
                   ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Conflicts */}
+          <Card className="mt-4">
+            <CardHeader className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">Conflicts</CardTitle>
+                <Badge variant="secondary">
+                  {conflictFindings.length} shown
+                </Badge>
+              </div>
+              <CardDescription>
+                Contradictory requirements or statements. Both sides are preserved;
+                resolution records a human decision without choosing a winner
+                automatically.
+              </CardDescription>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <select
+                  value={conflictStatusFilter}
+                  onChange={(e) => setConflictStatusFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter conflicts by status"
+                >
+                  <option value="all">All statuses</option>
+                  <option value="open">Open</option>
+                  <option value="under_review">Under review</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="dismissed">Dismissed</option>
+                </select>
+                <select
+                  value={conflictCategoryFilter}
+                  onChange={(e) => setConflictCategoryFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter conflicts by category"
+                >
+                  <option value="all">All categories</option>
+                  <option value="conflicting_deadlines">Conflicting deadlines</option>
+                  <option value="conflicting_budget">Conflicting budget</option>
+                  <option value="conflicting_functional_requirements">
+                    Conflicting functional requirements
+                  </option>
+                  <option value="conflicting_scope_boundaries">
+                    Conflicting scope boundaries
+                  </option>
+                  <option value="conflicting_technical_constraints">
+                    Conflicting technical constraints
+                  </option>
+                  <option value="conflicting_performance_expectations">
+                    Conflicting performance expectations
+                  </option>
+                  <option value="conflicting_deliverables">Conflicting deliverables</option>
+                  <option value="conflicting_permissions">Conflicting permissions</option>
+                  <option value="contradictory_requirements">
+                    Contradictory requirements
+                  </option>
+                </select>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {scopeLoading ? (
+                <p className="text-sm text-muted-foreground">Loading…</p>
+              ) : scopeError ? (
+                <p className="text-sm text-[var(--state-missing-fg)]" role="alert">
+                  {scopeError}
+                </p>
+              ) : conflictFindings.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No conflicts match these filters.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {conflictFindings.map((finding) => {
+                    const sides =
+                      (finding.extra?.statements as
+                        | { quote?: string }[]
+                        | undefined) ?? [];
+                    const first =
+                      finding.extra?.first_statement ?? sides[0]?.quote;
+                    const second =
+                      finding.extra?.second_statement ?? sides[1]?.quote;
+                    return (
+                      <li
+                        key={finding.id}
+                        className="rounded-lg border border-border bg-card p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant="outline" className="uppercase text-[10px]">
+                            {finding.conflict_category ?? "conflict"}
+                          </Badge>
+                          {finding.severity ? (
+                            <Badge
+                              variant={
+                                finding.severity === "critical"
+                                  ? "destructive"
+                                  : "secondary"
+                              }
+                              className="text-[10px]"
+                            >
+                              {finding.severity}
+                            </Badge>
+                          ) : null}
+                          <span className="font-medium">{finding.title}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {finding.status}
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          <div className="rounded border border-border bg-muted/40 p-2 text-xs">
+                            <p className="font-semibold">Side A</p>
+                            <p className="mt-1">{String(first ?? "")}</p>
+                            {finding.requirement_id ? (
+                              <p className="mt-1 text-muted-foreground">
+                                Requirement: {finding.requirement_id}
+                              </p>
+                            ) : (
+                              <p className="mt-1 text-muted-foreground italic">
+                                Unlinked
+                              </p>
+                            )}
+                          </div>
+                          <div className="rounded border border-border bg-muted/40 p-2 text-xs">
+                            <p className="font-semibold">Side B</p>
+                            <p className="mt-1">{String(second ?? "")}</p>
+                            {finding.related_requirement_id ? (
+                              <p className="mt-1 text-muted-foreground">
+                                Requirement: {finding.related_requirement_id}
+                              </p>
+                            ) : (
+                              <p className="mt-1 text-muted-foreground italic">
+                                Unlinked
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {finding.status === "open" ||
+                        finding.status === "under_review" ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            {finding.status === "open" ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={reviewingId === finding.id}
+                                onClick={() => void startReviewFinding(finding)}
+                              >
+                                Start review
+                              </Button>
+                            ) : null}
+                            <Input
+                              value={scopeReason}
+                              onChange={(e) => setScopeReason(e.target.value)}
+                              placeholder="Resolution reason…"
+                              className="h-8 max-w-xs text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={resolvingId === finding.id}
+                              onClick={() => void resolveFinding(finding)}
+                            >
+                              Resolve
+                            </Button>
+                            <Input
+                              value={scopeDismissReason}
+                              onChange={(e) =>
+                                setScopeDismissReason(e.target.value)
+                              }
+                              placeholder="Dismissal reason…"
+                              className="h-8 max-w-xs text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="destructive"
+                              disabled={resolvingId === finding.id}
+                              onClick={() => void dismissFinding(finding)}
+                            >
+                              Dismiss
+                            </Button>
+                          </div>
+                        ) : finding.resolution_reason ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Reason: {finding.resolution_reason}
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </CardContent>

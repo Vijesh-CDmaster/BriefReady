@@ -20,8 +20,10 @@ class FindingResponse(BaseModel):
     priority: str
     severity: str | None = None
     ambiguity_category: str | None = None
+    conflict_category: str | None = None
     importance: str | None = None
     requirement_id: uuid.UUID | None = None
+    related_requirement_id: uuid.UUID | None = None
     reviewed_by_id: uuid.UUID | None = None
     reviewed_at: datetime | None = None
     title: str
