@@ -39,6 +39,7 @@ from app.models.enums import (
     RequirementCategory,
     RequirementProvenance,
     RequirementStatus,
+    SourceType,
 )
 from app.models.project import Project
 from app.models.user import User
@@ -675,9 +676,14 @@ def get_run(db: Session, run_id: uuid.UUID) -> AnalysisRun:
     return run
 
 
-def get_requirement(db: Session, requirement_id: uuid.UUID) -> Requirement:
+def get_requirement(db: Session, requirement_id: uuid.UUID, *, lock: bool = False) -> Requirement:
     """Load a requirement or raise a safe 404."""
-    requirement = db.get(Requirement, requirement_id)
+    if lock:
+        requirement = db.scalar(
+            select(Requirement).where(Requirement.id == requirement_id).with_for_update()
+        )
+    else:
+        requirement = db.get(Requirement, requirement_id)
     if requirement is None:
         raise AppError(ErrorCode.REQUIREMENT_NOT_FOUND, "Requirement not found.", 404)
     return requirement
@@ -838,12 +844,14 @@ __all__ = [
     "HUMAN_EDITABLE_STATUSES",
     "classify_status",
     "archive_requirement",
+    "attach_reply_evidence",
     "convert_assumption_to_confirmed",
     "create_requirement",
     "get_requirement",
     "get_run",
     "requirement_evidence",
     "requirements_for_run",
+    "record_clarification_reply",
     "request_clarification",
     "restore_requirement",
     "review_requirement",
@@ -851,3 +859,151 @@ __all__ = [
     "update_requirement",
     "verify_requirement",
 ]
+
+
+def record_clarification_reply(
+    db: Session,
+    *,
+    question: "ClarificationQuestion",
+    user: User,
+    text: str,
+) -> "ClientRequest":
+    """Record a client reply against a clarification question.
+
+    The reply is preserved as an immutable ``client_reply`` source record and
+    linked back to the question. It does not confirm anything by itself.
+    """
+    from app.models.brief import ClarificationQuestion as _CQ
+
+    if question.reply_source_id is not None:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "A reply has already been recorded for this question.",
+            409,
+        )
+    project = db.get(Project, question.project_id)
+    if project is None:
+        raise AppError(ErrorCode.SOURCE_NOT_FOUND, "Project not found.", 404)
+
+    import hashlib
+
+    source = ClientRequest(
+        workspace_id=question.workspace_id,
+        project_id=question.project_id,
+        created_by_id=user.id,
+        raw_content=text,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        source=SourceType.CLIENT_REPLY.value,
+        label=f"Reply to clarification question {question.id}",
+        pii_redacted=False,
+    )
+    db.add(source)
+    db.flush()
+
+    question.reply_source_id = source.id
+    question.replied_at = _now()
+    question.replied_by_id = user.id
+    question.status = "answered"
+    db.flush()
+
+    record_event(
+        db,
+        workspace_id=question.workspace_id,
+        project_id=question.project_id,
+        action="clarification_replied",
+        entity_type="clarification_question",
+        entity_id=question.id,
+        actor_user_id=user.id,
+        new_value={"reply_source_id": str(source.id)},
+        reason="Client reply recorded",
+    )
+    db.flush()
+    return source
+
+
+def attach_reply_evidence(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+    source: "ClientRequest",
+    quote: str,
+    note: str | None = None,
+) -> RequirementEvidence:
+    """Create a verified evidence reference from a client reply.
+
+    The quotation is verified against the immutable reply text. Does not
+    change the requirement status; a human must review afterwards.
+    """
+    if source.workspace_id != requirement.workspace_id or source.project_id != requirement.project_id:
+        raise AppError(ErrorCode.SOURCE_NOT_FOUND, "Source not found.", 404)
+    if source.source != SourceType.CLIENT_REPLY.value:
+        raise AppError(ErrorCode.INVALID_INPUT, "Source is not a client reply.", 422)
+
+    # prevent duplicate evidence attachment for the same span
+    check = verify_quote(source.raw_content, quote)
+    if check.status != EvidenceStatus.VERIFIED.value:
+        raise AppError(
+            ErrorCode.UNVERIFIED_REQUIREMENT,
+            "The quotation could not be verified against the reply.",
+            409,
+        )
+
+    # duplicate span check
+    existing = db.scalar(
+        select(RequirementEvidence).where(
+            RequirementEvidence.requirement_id == requirement.id,
+            RequirementEvidence.source_request_id == source.id,
+            RequirementEvidence.char_start == check.char_start,
+            RequirementEvidence.char_end == check.char_end,
+        )
+    )
+    if existing is not None:
+        return existing
+
+    evidence = RequirementEvidence(
+        requirement_id=requirement.id,
+        workspace_id=requirement.workspace_id,
+        source_request_id=source.id,
+        quote=quote,
+        char_start=check.char_start,
+        char_end=check.char_end,
+        verification_status=check.status,
+        match_kind=check.match_kind,
+        source_sha256=source.content_sha256,
+        verified_at=_now(),
+    )
+    db.add(evidence)
+    db.flush()
+
+    # link requirement <-> source as reply if not already
+    existing_link = db.scalar(
+        select(RequirementSource).where(
+            RequirementSource.requirement_id == requirement.id,
+            RequirementSource.source_request_id == source.id,
+        )
+    )
+    if existing_link is None:
+        db.add(
+            RequirementSource(
+                requirement_id=requirement.id,
+                workspace_id=requirement.workspace_id,
+                source_request_id=source.id,
+                relation="reply",
+            )
+        )
+        db.flush()
+
+    record_event(
+        db,
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        action="reply_evidence_attached",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        actor_user_id=user.id,
+        new_value={"source_id": str(source.id), "note": note},
+        reason=note or "Client reply evidence attached",
+    )
+    db.flush()
+    return evidence

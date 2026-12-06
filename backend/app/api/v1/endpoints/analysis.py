@@ -15,14 +15,16 @@ from app.api.v1.deps import (
     require_project_permission,
 )
 from app.core.errors import AppError, ErrorCode
-from app.models.analysis import AnalysisRun, Requirement
+from app.models.analysis import AnalysisRun, Requirement, RequirementEvidence
 from app.models.client_request import ClientRequest
 from app.modules.analysis.service import (
     archive_requirement,
+    attach_reply_evidence,
     convert_assumption_to_confirmed,
     create_requirement,
     get_requirement,
     get_run,
+    record_clarification_reply,
     request_clarification,
     requirement_evidence,
     requirements_for_run,
@@ -39,6 +41,7 @@ from app.schemas.analysis import (
     AnalysisRequest,
     AnalysisResponse,
     AnalysisRunSummary,
+    AttachReplyEvidenceRequest,
     EvidenceResponse,
     ClarificationRequest,
     RequirementConversionRequest,
@@ -54,10 +57,14 @@ router = APIRouter(tags=["analysis"])
 
 def _to_requirement(db: DbSession, requirement: Requirement) -> RequirementResponse:
     payload = RequirementResponse.model_validate(requirement)
-    evidence = requirement_evidence(db, requirement)
-    payload.evidence = (
-        [EvidenceResponse.model_validate(evidence)] if evidence is not None else []
+    evidences = list(
+        db.scalars(
+            select(RequirementEvidence)
+            .where(RequirementEvidence.requirement_id == requirement.id)
+            .order_by(RequirementEvidence.created_at)
+        ).all()
     )
+    payload.evidence = [EvidenceResponse.model_validate(e) for e in evidences]
     if requirement.reviewed_by_id is not None:
         reviewer = db.get(User, requirement.reviewed_by_id)
         if reviewer is not None:
@@ -201,7 +208,7 @@ def update_requirement_endpoint(
     user: CurrentUser,
 ) -> RequirementResponse:
     """Apply a human edit; a confirmation still needs verified evidence."""
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
@@ -213,6 +220,7 @@ def update_requirement_endpoint(
         category=payload.category.value if payload.category else None,
         status=payload.status.value if payload.status else None,
         note=payload.note,
+        expected_version=payload.version,
     )
     db.commit()
     return _to_requirement(db, requirement)
@@ -261,7 +269,7 @@ def review_requirement_endpoint(
     user: CurrentUser,
 ) -> RequirementResponse:
     """Apply one human review action and record its decision."""
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
@@ -271,6 +279,7 @@ def review_requirement_endpoint(
         user=user,
         action=payload.action,
         note=payload.note,
+        expected_version=payload.version,
     )
     db.commit()
     return _to_requirement(db, requirement)
@@ -398,6 +407,59 @@ def clarify_requirement_endpoint(
     return {"id": str(question.id), "question": question.question, "status": question.status}
 
 
+@router.post(
+    "/requirements/{requirement_id}/reply-evidence",
+    response_model=RequirementResponse,
+    status_code=201,
+    summary="Attach verified evidence from a client reply",
+)
+def attach_reply_evidence_endpoint(
+    requirement_id: uuid.UUID,
+    payload: AttachReplyEvidenceRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> RequirementResponse:
+    requirement = get_requirement(db, requirement_id, lock=True)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    if payload.source_id is not None:
+        source = db.get(ClientRequest, payload.source_id)
+    else:
+        # find a reply source linked via clarification question for this requirement
+        from app.models.brief import ClarificationQuestion
+
+        q = db.scalars(
+            select(ClarificationQuestion)
+            .where(ClarificationQuestion.requirement_id == requirement.id)
+            .order_by(ClarificationQuestion.created_at.desc())
+        ).first()
+        source = db.get(ClientRequest, q.reply_source_id) if (q and q.reply_source_id) else None
+    if source is None or source.project_id != requirement.project_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Reply source not found")
+    try:
+        attach_reply_evidence(
+            db,
+            requirement=requirement,
+            user=user,
+            source=source,
+            quote=payload.quote,
+            note=payload.note,
+        )
+        db.commit()
+    except AppError as exc:
+        db.rollback()
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(requirement)
+    return _to_requirement(db, requirement)
+
 
 @router.post(
     "/requirements/{requirement_id}/archive",
@@ -408,7 +470,7 @@ def archive_requirement_endpoint(
     requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
 ) -> RequirementResponse:
     """Soft-archive a requirement without deleting evidence or history."""
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
@@ -426,7 +488,7 @@ def restore_requirement_endpoint(
     requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
 ) -> RequirementResponse:
     """Restore a soft-archived requirement."""
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )

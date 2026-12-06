@@ -13,10 +13,13 @@ from sqlalchemy.orm import Session
 from app.api.v1.deps import AppSettings, CurrentUser, DbSession, require_project_permission
 from app.core.config import Settings
 from app.models import Brief, BriefDecision, BriefVersion, ClientRequest, Project, User
+from app.models.brief import ClarificationQuestion
 from app.models.enums import SourceType
 from app.models.analysis import AnalysisRun
 from app.modules.analysis.service import run_analysis
 from app.modules.briefs.service import generate_brief, render_csv, render_markdown
+from app.modules.analysis.service import record_clarification_reply
+from app.schemas.analysis import ClarificationReplyRequest
 from app.modules.briefs.questions import generate_questions
 from app.modules.workspaces.permissions import Permission
 
@@ -389,6 +392,81 @@ def update_question(
         q.status = payload["status"]
     db.commit()
     return {"id": str(q.id)}
+
+
+@router.post("/questions/{question_id}/reply", status_code=201)
+def reply_to_question(
+    question_id: uuid.UUID,
+    payload: "ClarificationReplyRequest",
+    db: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    from app.schemas.analysis import ClarificationReplyRequest, ClarificationReplyResponse
+
+    q = db.get(ClarificationQuestion, question_id)
+    if q is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Question not found.")
+    require_project_permission(db, q.project_id, user, Permission.PROJECT_UPDATE)
+    source = record_clarification_reply(db, question=q, user=user, text=payload.text)
+    db.commit()
+    return {
+        "question_id": str(q.id),
+        "source_id": str(source.id),
+        "reply_text": source.raw_content,
+        "replied_at": q.replied_at.isoformat() if q.replied_at else None,
+    }
+
+
+@router.get("/questions/{question_id}/reply")
+def get_question_reply(
+    question_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> dict[str, Any]:
+    q = db.get(ClarificationQuestion, question_id)
+    if q is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Question not found.")
+    require_project_permission(db, q.project_id, user, Permission.PROJECT_READ)
+    if q.reply_source_id is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="No reply recorded.")
+    source = db.get(ClientRequest, q.reply_source_id)
+    if source is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Reply source not found.")
+    return {
+        "question_id": str(q.id),
+        "source_id": str(source.id),
+        "reply_text": source.raw_content,
+        "replied_at": q.replied_at.isoformat() if q.replied_at else None,
+        "replied_by": str(q.replied_by_id) if q.replied_by_id else None,
+    }
+
+
+@router.get("/questions/{question_id}")
+def get_question(
+    question_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> dict[str, Any]:
+    q = db.get(ClarificationQuestion, question_id)
+    if q is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Question not found.")
+    require_project_permission(db, q.project_id, user, Permission.PROJECT_READ)
+    return {
+        "id": str(q.id),
+        "project_id": str(q.project_id),
+        "requirement_id": str(q.requirement_id) if q.requirement_id else None,
+        "question": q.question,
+        "priority": q.priority,
+        "status": q.status,
+        "reply_source_id": str(q.reply_source_id) if q.reply_source_id else None,
+        "replied_at": q.replied_at.isoformat() if q.replied_at else None,
+    }
 
 
 @router.post("/projects/{project_id}/replies", status_code=201)
