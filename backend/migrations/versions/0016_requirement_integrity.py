@@ -100,5 +100,3 @@ def downgrade() -> None:
     op.drop_column("clarification_questions", "replied_at")
     op.drop_column("clarification_questions", "reply_source_id")
     op.drop_column("requirements", "version")
-PYEOF
-echo done

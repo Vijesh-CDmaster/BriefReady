@@ -23,6 +23,7 @@ import {
   listBriefVersions,
   listQuestions,
   listScope,
+  replyToQuestion,
   addReply,
   updateBrief,
   updateQuestion,
@@ -37,6 +38,8 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
   const [generating, setGenerating] = useState(false);
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
   const [reply, setReply] = useState("");
+  const [qReplyText, setQReplyText] = useState("");
+  const [replyingQid, setReplyingQid] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [versions, setVersions] = useState<{ id: string; version_number: number; status: string; label: string | null; created_at: string; reason: string | null }[]>([]);
   const [decisions, setDecisions] = useState<{ id: string; action: string; actor: string | null; reason: string | null; version_number: number | null; from_status: string | null; to_status: string | null; created_at: string }[]>([]);
@@ -577,6 +580,42 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
                       ))}
                     </div>
                   ) : null}
+                  <div className="mt-2 space-y-1">
+                    {replyingQid === q.id ? (
+                      <>
+                        <Textarea
+                          value={qReplyText}
+                          onChange={(e) => setQReplyText(e.target.value)}
+                          rows={2}
+                          placeholder="Record client reply (min 20 chars)…"
+                        />
+                        <div className="flex gap-2">
+                          <Button
+                            size="xs"
+                            onClick={async () => {
+                              try {
+                                await replyToQuestion(q.id, qReplyText.trim());
+                                toast.success("Reply recorded");
+                                setQReplyText("");
+                                setReplyingQid(null);
+                              } catch (e) {
+                                toast.error(e instanceof Error ? e.message : "Could not record reply");
+                              }
+                            }}
+                          >
+                            Save reply
+                          </Button>
+                          <Button size="xs" variant="outline" onClick={() => { setReplyingQid(null); setQReplyText(""); }}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <Button size="xs" variant="outline" onClick={() => setReplyingQid(q.id)}>
+                        Record reply
+                      </Button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

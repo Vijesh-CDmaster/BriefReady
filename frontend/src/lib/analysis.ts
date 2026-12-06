@@ -51,6 +51,7 @@ export interface Requirement {
   archived_at?: string | null;
   deleted_at?: string | null;
   is_archived?: boolean;
+  version?: number;
   evidence: Evidence[];
 }
 
@@ -183,11 +184,23 @@ export function reverifyRequirement(requirementId: string): Promise<Requirement>
 
 export function updateRequirement(
   requirementId: string,
-  patch: { statement?: string; category?: string; status?: RequirementStatus },
+  patch: { statement?: string; category?: string; status?: RequirementStatus; version?: number },
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
+  });
+}
+
+export function reviewRequirement(
+  requirementId: string,
+  action: string,
+  note?: string | null,
+  version?: number,
+): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ action, note: note ?? null, version: version ?? null }),
   });
 }
 
@@ -202,16 +215,6 @@ export interface RequirementDecision {
   created_at: string;
 }
 
-export async function reviewRequirement(
-  requirementId: string,
-  action: string,
-  note?: string | null,
-): Promise<Requirement> {
-  return request<Requirement>(`/requirements/${requirementId}/review`, {
-    method: "POST",
-    body: JSON.stringify({ action, note: note ?? null }),
-  });
-}
 
 export function listRequirementDecisions(
   requirementId: string,
@@ -249,6 +252,34 @@ export async function requestClarification(
       }),
     },
   );
+}
+
+export async function replyToQuestion(
+  questionId: string,
+  text: string,
+): Promise<{ question_id: string; source_id: string; reply_text: string; replied_at: string | null }> {
+  return request(`/questions/${questionId}/reply`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export async function getQuestionReply(
+  questionId: string,
+): Promise<{ question_id: string; source_id: string; reply_text: string; replied_at: string | null }> {
+  return request(`/questions/${questionId}/reply`);
+}
+
+export async function attachReplyEvidence(
+  requirementId: string,
+  quote: string,
+  sourceId?: string | null,
+  note?: string | null,
+): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/reply-evidence`, {
+    method: "POST",
+    body: JSON.stringify({ quote, source_id: sourceId ?? null, note: note ?? null }),
+  });
 }
 
 export function createRequirement(
