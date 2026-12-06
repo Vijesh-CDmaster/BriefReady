@@ -34,6 +34,11 @@ export interface AuthResponse {
   csrf_token: string;
 }
 
+export interface ForgotPasswordResponse {
+  reset_token: string | null;
+  expires_in_minutes: number;
+}
+
 export interface Project {
   id: string;
   workspace_id: string;
@@ -213,6 +218,15 @@ export const api = {
   logout: () => apiRequest<void>("/auth/logout", { method: "POST" }),
 
   me: () => apiRequest<AuthResponse>("/auth/me"),
+
+  forgotPassword: (body: { email: string }) =>
+    apiRequest<ForgotPasswordResponse>("/auth/password/forgot", {
+      method: "POST",
+      body,
+    }),
+
+  resetPassword: (body: { token: string; password: string }) =>
+    apiRequest<void>("/auth/password/reset", { method: "POST", body }),
 
   listProjects: (workspaceId: string) =>
     apiRequest<ProjectListResponse>(`/workspaces/${workspaceId}/projects`),

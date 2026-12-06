@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { AuthLayout } from "@/components/layouts/auth-layout";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { PasswordField } from "@/components/ui/password-field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -30,35 +35,47 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-16">
-      <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Access your workspaces and projects.
-      </p>
-
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-        <label className="block text-sm font-medium">
-          Email
-          <input
+    <AuthLayout
+      title="Sign in"
+      description="Access your workspaces, client requests, and verified briefs."
+      footer={
+        <>
+          No account?{" "}
+          <Link href="/register" className="font-medium text-foreground underline underline-offset-4">
+            Create one
+          </Link>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="login-email">Email</Label>
+          <Input
+            id="login-email"
             type="email"
             required
             autoComplete="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+            className="h-9"
           />
-        </label>
-        <label className="block text-sm font-medium">
-          Password
-          <input
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-          />
-        </label>
+        </div>
+
+        <PasswordField
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          autoComplete="current-password"
+        />
+
+        <div className="text-right text-xs">
+          <Link
+            href="/forgot-password"
+            className="text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Forgot password?
+          </Link>
+        </div>
 
         {error ? (
           <p role="alert" className="text-sm text-destructive">
@@ -66,21 +83,10 @@ export default function LoginPage() {
           </p>
         ) : null}
 
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-60"
-        >
+        <Button type="submit" disabled={busy} className="w-full">
           {busy ? "Signing in…" : "Sign in"}
-        </button>
+        </Button>
       </form>
-
-      <p className="mt-6 text-sm text-muted-foreground">
-        No account?{" "}
-        <Link href="/register" className="underline">
-          Create one
-        </Link>
-      </p>
-    </main>
+    </AuthLayout>
   );
 }

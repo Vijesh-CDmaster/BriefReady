@@ -1,0 +1,85 @@
+"""Persisted scope-intelligence findings with human resolution."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin
+from app.models.enums import sql_in_clause
+
+FINDING_KINDS = ("ambiguity", "gap", "conflict", "risk")
+FINDING_STATUSES = ("open", "resolved", "dismissed")
+FINDING_PRIORITIES = ("blocker", "high", "medium", "low")
+
+
+class ScopeFinding(Base, TimestampMixin):
+    """One ambiguity, missing decision, contradiction or risk.
+
+    Findings are advisory: resolving one never changes a requirement's status and
+    never becomes evidence for a commitment.
+    """
+
+    __tablename__ = "scope_findings"
+    __table_args__ = (
+        CheckConstraint(sql_in_clause("kind", FINDING_KINDS), name="kind"),
+        CheckConstraint(sql_in_clause("status", FINDING_STATUSES), name="status"),
+        CheckConstraint(
+            sql_in_clause("priority", FINDING_PRIORITIES), name="priority"
+        ),
+        UniqueConstraint(
+            "project_id", "fingerprint", name="uq_scope_findings_fingerprint"
+        ),
+        Index("ix_scope_findings_project_id", "project_id"),
+        Index("ix_scope_findings_kind", "project_id", "kind"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_request_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("client_requests.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    priority: Mapped[str] = mapped_column(String(10), nullable=False, default="medium")
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The verbatim quotation the finding is derived from, when there is one.
+    quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    char_start: Mapped[int | None] = mapped_column(nullable=True)
+    char_end: Mapped[int | None] = mapped_column(nullable=True)
+    #: Stable identity so re-running detection does not duplicate findings.
+    fingerprint: Mapped[str] = mapped_column(String(80), nullable=False)
+    extra: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")
+    resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

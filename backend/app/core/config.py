@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     session_ttl_hours: int = Field(default=24 * 7, ge=1, le=24 * 90)
 
     # Loaded solely from environment / .env; never hardcoded in source.
+    # Optional OpenAI-compatible extraction provider. Without a key and model the
+    # analysis falls back to the deterministic rule-only extractor.
+    ai_base_url: str = Field(default="https://api.openai.com/v1")
+    ai_api_key: SecretStr | None = Field(default=None)
+    ai_model: str | None = Field(default=None)
+    ai_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    ai_max_retries: int = Field(default=1, ge=0, le=3)
+
     database_url: str | None = Field(default=None)
     db_echo: bool = Field(default=False)
     db_pool_pre_ping: bool = Field(default=True)

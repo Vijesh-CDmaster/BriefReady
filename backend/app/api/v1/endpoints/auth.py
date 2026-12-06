@@ -10,6 +10,7 @@ from app.core.csrf import (
     CSRF_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     issue_csrf_token,
+    verify_csrf_token,
 )
 from app.core.errors import AppError, ErrorCode
 from app.modules.auth.service import (
@@ -17,18 +18,28 @@ from app.modules.auth.service import (
     create_session,
     primary_workspace,
     register_user,
+    request_password_reset,
+    reset_password,
     resolve_session,
     revoke_session,
+    RESET_TOKEN_TTL_MINUTES,
 )
 from app.schemas.auth import (
     AuthResponse,
     CsrfResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     RegisterRequest,
+    ResetPasswordRequest,
     UserResponse,
     WorkspaceSummary,
 )
 from fastapi import Request
+
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["auth"])
 
@@ -177,6 +188,50 @@ def logout(request: Request, response: Response, db: DbSession) -> Response:
     return response
 
 
+@router.post(
+    "/auth/password/forgot",
+    response_model=ForgotPasswordResponse,
+    status_code=202,
+    summary="Start a password reset",
+)
+def forgot_password(
+    payload: ForgotPasswordRequest, db: DbSession, settings: AppSettings
+) -> ForgotPasswordResponse:
+    """Issue a single-use reset token.
+
+    No email provider is wired up in this build, so outside development and test
+    the endpoint refuses rather than pretending a message was sent. In
+    development the token is returned so the reset flow can be completed
+    locally; the response never confirms whether the address exists.
+    """
+    if settings.app_env not in ("development", "test"):
+        raise AppError(
+            ErrorCode.PASSWORD_RESET_UNAVAILABLE,
+            "Password reset email delivery is not configured for this environment.",
+            503,
+        )
+    result = request_password_reset(db, email=payload.email)
+    db.commit()
+    if result is None:
+        return ForgotPasswordResponse(expires_in_minutes=RESET_TOKEN_TTL_MINUTES)
+    user, raw_token = result
+    logger.info("Password reset token issued for user %s", user.id)
+    return ForgotPasswordResponse(
+        reset_token=raw_token, expires_in_minutes=RESET_TOKEN_TTL_MINUTES
+    )
+
+
+@router.post("/auth/password/reset", status_code=204, summary="Set a new password")
+def reset_password_endpoint(
+    payload: ResetPasswordRequest, response: Response, db: DbSession
+) -> Response:
+    """Consume a reset token, change the password and revoke old sessions."""
+    reset_password(db, token=payload.token, password=payload.password)
+    db.commit()
+    response.status_code = 204
+    return response
+
+
 @router.get("/auth/me", response_model=AuthResponse, summary="Current session")
 def me(
     request: Request, response: Response, db: DbSession, settings: AppSettings
@@ -193,8 +248,16 @@ def me(
 
     membership = get_membership(db, workspace.id, user.id)
     session_token = request.cookies.get(SESSION_COOKIE_NAME, "")
-    csrf = issue_csrf_token(settings, session_token=session_token)
-    _set_csrf_cookie(response, settings, csrf)
+    # Reuse a still-valid token instead of rotating it on every read. Rotating
+    # here makes concurrent /auth/me calls race: the last cookie written can
+    # differ from the token the client last stored, so the next mutation fails
+    # the double-submit check with "CSRF token mismatch".
+    existing_csrf = request.cookies.get(CSRF_COOKIE_NAME)
+    if existing_csrf and verify_csrf_token(existing_csrf, settings, session_token):
+        csrf = existing_csrf
+    else:
+        csrf = issue_csrf_token(settings, session_token=session_token)
+        _set_csrf_cookie(response, settings, csrf)
     return AuthResponse(
         user=UserResponse.model_validate(user),
         workspace=WorkspaceSummary(

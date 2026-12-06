@@ -1,0 +1,59 @@
+"""Schemas for scope intelligence."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class FindingResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    source_id: uuid.UUID | None = Field(
+        default=None, validation_alias="source_request_id"
+    )
+    kind: str
+    priority: str
+    title: str
+    detail: str
+    quote: str | None
+    char_start: int | None
+    char_end: int | None
+    status: str
+    resolution_reason: str | None
+    resolved_at: datetime | None
+    detected_at: datetime
+    extra: dict | None = None
+
+
+class FindingList(BaseModel):
+    items: list[FindingResponse]
+    total: int
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ScopeSummary(BaseModel):
+    """Separate indicators; never collapsed into one misleading score."""
+
+    ambiguities: int
+    gaps: int
+    conflicts: int
+    blockers: int
+    open: int
+    resolved: int
+
+
+class ResolveRequest(BaseModel):
+    status: str = "resolved"
+    reason: str = Field(min_length=3, max_length=2000)
+
+    @field_validator("status")
+    @classmethod
+    def _known_status(cls, value: str) -> str:
+        if value not in {"resolved", "dismissed"}:
+            raise ValueError("status must be 'resolved' or 'dismissed'")
+        return value

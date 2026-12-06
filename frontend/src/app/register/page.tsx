@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { AuthLayout } from "@/components/layouts/auth-layout";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { PasswordField } from "@/components/ui/password-field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -13,67 +18,85 @@ export default function RegisterPage() {
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    setBusy(true);
     setError(null);
+    if (password !== confirmPassword) {
+      setError("The two passwords do not match.");
+      return;
+    }
+    setBusy(true);
     try {
       await signUp(email, password, displayName);
       router.push("/dashboard");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to create the account.");
+      setError(
+        err instanceof ApiError ? err.message : "Unable to create the account.",
+      );
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-16">
-      <h1 className="text-2xl font-semibold tracking-tight">Create your account</h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Your first workspace is created automatically.
-      </p>
-
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-        <label className="block text-sm font-medium">
-          Name
-          <input
+    <AuthLayout
+      title="Create your account"
+      description="Your personal BriefReady workspace is created automatically."
+      footer={
+        <>
+          Already registered?{" "}
+          <Link href="/login" className="font-medium text-foreground underline underline-offset-4">
+            Sign in
+          </Link>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="register-name">Name</Label>
+          <Input
+            id="register-name"
             required
             autoComplete="name"
             value={displayName}
             onChange={(event) => setDisplayName(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+            className="h-9"
           />
-        </label>
-        <label className="block text-sm font-medium">
-          Email
-          <input
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="register-email">Email</Label>
+          <Input
+            id="register-email"
             type="email"
             required
             autoComplete="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+            className="h-9"
           />
-        </label>
-        <label className="block text-sm font-medium">
-          Password
-          <input
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-          />
-          <span className="mt-1 block text-xs font-normal text-muted-foreground">
-            At least 8 characters.
-          </span>
-        </label>
+        </div>
+
+        <PasswordField
+          label="Password"
+          value={password}
+          onChange={setPassword}
+          autoComplete="new-password"
+          minLength={8}
+          hint="At least 8 characters."
+        />
+
+        <PasswordField
+          label="Re-enter password"
+          value={confirmPassword}
+          onChange={setConfirmPassword}
+          autoComplete="new-password"
+          minLength={8}
+        />
 
         {error ? (
           <p role="alert" className="text-sm text-destructive">
@@ -81,21 +104,10 @@ export default function RegisterPage() {
           </p>
         ) : null}
 
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-60"
-        >
+        <Button type="submit" disabled={busy} className="w-full">
           {busy ? "Creating…" : "Create account"}
-        </button>
+        </Button>
       </form>
-
-      <p className="mt-6 text-sm text-muted-foreground">
-        Already registered?{" "}
-        <Link href="/login" className="underline">
-          Sign in
-        </Link>
-      </p>
-    </main>
+    </AuthLayout>
   );
 }

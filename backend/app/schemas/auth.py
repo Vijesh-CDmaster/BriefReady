@@ -57,3 +57,27 @@ class CsrfResponse(BaseModel):
     """A freshly minted CSRF token."""
 
     csrf_token: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Start a password reset for an email address."""
+
+    email: str = Field(min_length=3, max_length=320)
+
+
+class ForgotPasswordResponse(BaseModel):
+    """Result of a reset request.
+
+    ``reset_token`` is only populated in development and test builds, where no
+    email delivery is configured; the browser can then continue directly.
+    """
+
+    reset_token: str | None = None
+    expires_in_minutes: int
+
+
+class ResetPasswordRequest(BaseModel):
+    """Choose a new password with a reset token."""
+
+    token: str = Field(min_length=16, max_length=200)
+    password: str = Field(min_length=8, max_length=200)

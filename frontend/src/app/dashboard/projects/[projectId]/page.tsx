@@ -1,9 +1,24 @@
 "use client";
 
+import { ArrowLeft, FileText, Lock, Play, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
 import {
   api,
   ApiError,
@@ -33,24 +48,28 @@ export default function ProjectPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    try {
-      const [projectData, sourceData] = await Promise.all([
-        api.getProject(projectId),
-        api.listSources(projectId),
-      ]);
-      setProject(projectData);
-      setSources(sourceData.items);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to load the project.");
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId]);
-
   useEffect(() => {
-    if (session) void load();
-  }, [session, load]);
+    if (!session) return;
+    let cancelled = false;
+
+    Promise.all([api.getProject(projectId), api.listSources(projectId)])
+      .then(([projectData, sourceData]) => {
+        if (cancelled) return;
+        setProject(projectData);
+        setSources(sourceData.items);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof ApiError ? err.message : "Unable to load the project.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session, projectId]);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -67,157 +86,220 @@ export default function ProjectPage() {
         current ? { ...current, source_count: current.source_count + 1 } : current,
       );
       setText("");
-      setNotice(
-        "Request stored verbatim. Its SHA-256 hash is now part of the evidence record.",
-      );
+      const msg =
+        "Request stored verbatim. Its SHA-256 hash is now part of the evidence record.";
+      setNotice(msg);
+      toast.success("Client request stored verbatim.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to store the request.");
+      const msg = err instanceof ApiError ? err.message : "Unable to store the request.";
+      setError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   }
 
   if (loading) {
-    return <p className="text-sm text-muted-foreground">Loading project…</p>;
-  }
-
-  if (!project) {
     return (
-      <div className="space-y-3">
-        <p role="alert" className="text-sm text-destructive">
-          {error ?? "Project not found."}
-        </p>
-        <Link href="/dashboard" className="text-sm underline">
-          Back to projects
-        </Link>
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-72" />
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Skeleton className="h-96 rounded-xl" />
+          <Skeleton className="h-96 rounded-xl" />
+        </div>
       </div>
     );
   }
 
-  return (
-    <div className="space-y-8">
-      <div>
-        <Link href="/dashboard" className="text-sm text-muted-foreground hover:underline">
-          ← Back to projects
-        </Link>
-        <div className="mt-2 flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">{project.name}</h1>
-          <span className="rounded-full border border-border px-2.5 py-0.5 text-xs">
-            {PROJECT_STATUS_LABELS[project.status] ?? project.status}
-          </span>
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {project.client_label ?? "No client label"} ·{" "}
-          {TYPE_LABELS.get(project.project_type) ?? project.project_type} ·{" "}
-          {project.project_mode} mode
-          {project.mode_source === "auto_detected" ? " (auto-detected)" : ""}
+  if (!project) {
+    return (
+      <Card className="p-6">
+        <p role="alert" className="text-sm text-destructive">
+          {error ?? "Project not found."}
         </p>
+        <div className="mt-4">
+          <Button
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<Link href="/dashboard" />}
+          >
+            Back to projects
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-7">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            Back to projects
+          </Link>
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <h1 className="font-heading text-3xl font-semibold tracking-tight">
+              {project.name}
+            </h1>
+            <Badge variant="outline">
+              {PROJECT_STATUS_LABELS[project.status] ?? project.status}
+            </Badge>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {project.client_label ?? "No client label"} ·{" "}
+            {TYPE_LABELS.get(project.project_type) ?? project.project_type} ·{" "}
+            {project.project_mode} mode
+            {project.mode_source === "auto_detected" ? " (auto-detected)" : ""}
+          </p>
+        </div>
+
+        <Button
+          nativeButton={false}
+          render={<Link href={`/dashboard/projects/${projectId}/analyse`} />}
+        >
+          <Sparkles className="size-4" aria-hidden="true" />
+          Analyse requests
+        </Button>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <section className="rounded-xl border border-border p-5">
-          <h2 className="text-base font-semibold">Add the client request</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Paste the message exactly as the client sent it — WhatsApp, email or a
-            meeting note. It cannot be edited after saving, because it is the evidence
-            behind every later decision.
-          </p>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Add client request</CardTitle>
+            <CardDescription>
+              Paste the message exactly as the client sent it — WhatsApp, email, or a
+              meeting note. Saved requests are immutable evidence.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="source-label">Source label</Label>
+                <Input
+                  id="source-label"
+                  value={label}
+                  onChange={(event) => setLabel(event.target.value)}
+                  maxLength={200}
+                />
+              </div>
 
-          <form onSubmit={handleSubmit} className="mt-4 space-y-3">
-            <label className="block text-sm font-medium">
-              Source label
-              <input
-                value={label}
-                onChange={(event) => setLabel(event.target.value)}
-                maxLength={200}
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              />
-            </label>
+              <div className="space-y-1.5">
+                <Label htmlFor="source-text">
+                  Request text <span aria-hidden="true">*</span>
+                </Label>
+                <Textarea
+                  id="source-text"
+                  required
+                  minLength={20}
+                  maxLength={MAX_SOURCE_LENGTH}
+                  rows={10}
+                  value={text}
+                  onChange={(event) => setText(event.target.value)}
+                  placeholder="Hi, we need a modern bakery website with online payment, should be quick and cheap. Delivery by March."
+                  className="font-mono text-xs leading-relaxed"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    {text.length.toLocaleString()} / {MAX_SOURCE_LENGTH.toLocaleString()}{" "}
+                    characters
+                  </span>
+                  {text.length > 0 && text.trim().length < 20 ? (
+                    <span role="alert" className="text-destructive">
+                      At least 20 characters required.
+                    </span>
+                  ) : null}
+                </div>
+              </div>
 
-            <label className="block text-sm font-medium">
-              Request text <span aria-hidden="true">*</span>
-              <textarea
-                required
-                minLength={20}
-                maxLength={MAX_SOURCE_LENGTH}
-                rows={10}
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                placeholder="Hi, we need a modern bakery website with online payment, should be quick and cheap. Delivery by March."
-                className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm"
-              />
-            </label>
+              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+                <Lock className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Original request text is preserved verbatim in PostgreSQL with a
+                  SHA-256 integrity hash.
+                </span>
+              </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>
-                {text.length.toLocaleString()} / {MAX_SOURCE_LENGTH.toLocaleString()}{" "}
-                characters
-              </span>
-              {text.length > 0 && text.trim().length < 20 ? (
-                <span role="alert">At least 20 characters required.</span>
+              {error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
               ) : null}
-            </div>
+              {notice ? (
+                <p
+                  role="status"
+                  className="rounded-lg border border-[var(--state-confirmed-border)] bg-[var(--state-confirmed-bg)] px-3 py-2 text-xs text-[var(--state-confirmed-fg)]"
+                >
+                  {notice}
+                </p>
+              ) : null}
 
-            <p className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground">
-              Privacy: this text is stored locally in your PostgreSQL database. Nothing is
-              sent to an external AI provider in this milestone.
-            </p>
-
-            {error ? (
-              <p role="alert" className="text-sm text-destructive">
-                {error}
-              </p>
-            ) : null}
-            {notice ? (
-              <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
-                {notice}
-              </p>
-            ) : null}
-
-            <button
-              type="submit"
-              disabled={busy || text.trim().length < 20}
-              className="rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-60"
-            >
-              {busy ? "Saving…" : "Store request"}
-            </button>
-          </form>
-        </section>
+              <Button
+                type="submit"
+                disabled={busy || text.trim().length < 20}
+              >
+                <FileText className="size-4" aria-hidden="true" />
+                {busy ? "Saving…" : "Store request"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
         <section className="space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">
+            <h2 className="font-heading text-lg font-semibold">
               Original request{sources.length === 1 ? "" : "s"}
             </h2>
-            <span className="text-xs text-muted-foreground">{sources.length} total</span>
+            <Badge variant="secondary">{sources.length} total</Badge>
           </div>
 
           {sources.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground">
-              No request stored yet. The original text will appear here, read-only, with
-              its integrity hash.
-            </p>
+            <Card className="border-dashed p-6 text-sm text-muted-foreground">
+              No request stored yet. Saved requests appear here, read-only, with
+              their integrity hash.
+            </Card>
           ) : null}
 
           {sources.map((source) => (
-            <article key={source.id} className="rounded-xl border border-border p-4">
-              <header className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium">{source.label ?? "Untitled source"}</p>
-                <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
-                  {source.source.replaceAll("_", " ")}
-                </span>
-              </header>
-              <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-3 font-mono text-xs">
-                {source.raw_content}
-              </pre>
-              <footer className="mt-3 space-y-1 text-xs text-muted-foreground">
-                <p>
-                  {source.raw_content.length.toLocaleString()} characters · received{" "}
-                  {new Date(source.received_at).toLocaleString()}
+            <Card key={source.id}>
+              <CardHeader className="pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-sm">
+                    {source.label ?? "Untitled source"}
+                  </CardTitle>
+                  <Badge variant="secondary">
+                    {source.source.replaceAll("_", " ")}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+                  {source.raw_content}
+                </pre>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    {source.raw_content.length.toLocaleString()} chars ·{" "}
+                    {new Date(source.received_at).toLocaleString()}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    nativeButton={false}
+                    render={<Link href={`/dashboard/projects/${projectId}/analyse`} />}
+                  >
+                    <Play className="size-3" aria-hidden="true" />
+                    Analyse
+                  </Button>
+                </div>
+                <p className="break-all font-mono text-[11px] text-muted-foreground">
+                  SHA-256: {source.content_sha256}
                 </p>
-                <p className="break-all">SHA-256: {source.content_sha256}</p>
-              </footer>
-            </article>
+              </CardContent>
+            </Card>
           ))}
         </section>
       </div>

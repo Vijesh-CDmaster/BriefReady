@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -21,11 +22,13 @@ from app.core.security import (
 from app.models.auth_session import AuthSession
 from app.models.enums import MembershipRole
 from app.models.membership import WorkspaceMember
+from app.models.password_reset import PasswordResetToken
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.modules.audit.service import record_event
 
 MIN_PASSWORD_LENGTH = 8
+RESET_TOKEN_TTL_MINUTES = 60
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -149,6 +152,90 @@ def revoke_session(db: Session, session: AuthSession) -> None:
     """Revoke one session (logout)."""
     session.revoked_at = datetime.now(timezone.utc)
     db.flush()
+
+
+def create_password_reset_token(db: Session, *, user: User) -> str:
+    """Invalidate outstanding tokens and issue one fresh reset token."""
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    raw_token = secrets.token_urlsafe(32)
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_session_token(raw_token),
+            expires_at=now + timedelta(minutes=RESET_TOKEN_TTL_MINUTES),
+        )
+    )
+    db.flush()
+    return raw_token
+
+
+def request_password_reset(db: Session, *, email: str) -> tuple[User, str] | None:
+    """Issue a reset token for ``email``.
+
+    Returns ``None`` for an unknown or inactive account so the caller can
+    answer identically and avoid confirming which addresses are registered.
+    """
+    user = db.scalar(select(User).where(User.email == normalize_email(email)))
+    if user is None or not user.is_active:
+        return None
+    return user, create_password_reset_token(db, user=user)
+
+
+def reset_password(db: Session, *, token: str, password: str) -> User:
+    """Consume a reset token and set a new password, revoking old sessions."""
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Password must be at least {MIN_PASSWORD_LENGTH} characters.",
+            422,
+        )
+    now = datetime.now(timezone.utc)
+    record = db.scalar(
+        select(PasswordResetToken).where(
+            PasswordResetToken.token_hash == hash_session_token(token)
+        )
+    )
+    if record is not None:
+        expires_at = record.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if record.used_at is not None or expires_at <= now:
+            record = None
+    user = db.get(User, record.user_id) if record is not None else None
+    if record is None or user is None or not user.is_active:
+        raise AppError(
+            ErrorCode.PASSWORD_RESET_INVALID,
+            "This reset link is invalid or has expired. Request a new one.",
+            400,
+        )
+
+    user.password_hash = hash_password(password)
+    record.used_at = now
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    workspace = primary_workspace(db, user.id)
+    if workspace is not None:
+        record_event(
+            db,
+            workspace_id=workspace.id,
+            action="password_reset",
+            entity_type="user",
+            entity_id=user.id,
+            actor_user_id=user.id,
+        )
+    db.flush()
+    return user
 
 
 def primary_workspace(db: Session, user_id: uuid.UUID) -> Workspace | None:

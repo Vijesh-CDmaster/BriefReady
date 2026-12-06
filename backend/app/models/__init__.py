@@ -1,5 +1,13 @@
 """Import all ORM models so ``Base.metadata`` is complete for Alembic."""
 
+from app.models.analysis import (
+    AnalysisRun,
+    COMMITTING_STATUSES,
+    Requirement,
+    RequirementEvidence,
+    RequirementSource,
+    UnverifiedRequirementError,
+)
 from app.models.audit_event import AuditEvent, AuditEventImmutableError
 from app.models.auth_session import AuthSession
 from app.models.client_request import (
@@ -9,34 +17,56 @@ from app.models.client_request import (
     IMMUTABLE_TENANT_FIELDS,
 )
 from app.models.enums import (
+    AnalysisEngine,
+    AnalysisStatus,
+    EvidenceMatch,
+    EvidenceStatus,
     MembershipRole,
     ModeSource,
     ProjectMode,
     ProjectStatus,
     ProjectType,
+    RequirementCategory,
+    RequirementProvenance,
+    RequirementStatus,
     SourceType,
     mode_for_type,
 )
 from app.models.membership import WorkspaceMember
+from app.models.password_reset import PasswordResetToken
 from app.models.project import Project
 from app.models.user import User
 from app.models.workspace import Workspace
 
 __all__ = [
+    "AnalysisEngine",
+    "AnalysisRun",
+    "AnalysisStatus",
     "AuditEvent",
     "AuditEventImmutableError",
     "AuthSession",
     "ClientRequest",
+    "COMMITTING_STATUSES",
     "EvidenceImmutableError",
+    "EvidenceMatch",
+    "EvidenceStatus",
     "IMMUTABLE_EVIDENCE_FIELDS",
     "IMMUTABLE_TENANT_FIELDS",
     "MembershipRole",
     "ModeSource",
+    "PasswordResetToken",
     "Project",
     "ProjectMode",
     "ProjectStatus",
     "ProjectType",
+    "Requirement",
+    "RequirementCategory",
+    "RequirementEvidence",
+    "RequirementProvenance",
+    "RequirementSource",
+    "RequirementStatus",
     "SourceType",
+    "UnverifiedRequirementError",
     "User",
     "Workspace",
     "WorkspaceMember",

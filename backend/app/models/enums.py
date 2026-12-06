@@ -86,6 +86,83 @@ class MembershipRole(StrEnum):
     VIEWER = "viewer"
 
 
+class RequirementStatus(StrEnum):
+    """Evidence-backed requirement states (Product Spec §24.9)."""
+
+    CONFIRMED = "confirmed"
+    UNCLEAR = "unclear"
+    MISSING = "missing"
+    SUGGESTED = "suggested"
+    ASSUMPTION = "assumption"
+    CONFLICTING = "conflicting"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    TO_BE_CONFIRMED = "to_be_confirmed"
+
+
+class RequirementCategory(StrEnum):
+    """What kind of commitment a requirement describes (Spec §24.9)."""
+
+    OBJECTIVE = "objective"
+    DELIVERABLE = "deliverable"
+    FEATURE = "feature"
+    FUNCTIONAL = "functional"
+    NON_FUNCTIONAL = "non_functional"
+    TECH_CONSTRAINT = "tech_constraint"
+    INTEGRATION = "integration"
+    ROLE = "role"
+    WORKFLOW = "workflow"
+    DEADLINE = "deadline"
+    BUDGET = "budget"
+    RESPONSIBILITY = "responsibility"
+    CONTENT_ASSET = "content_asset"
+    ACCEPTANCE_CRITERIA = "acceptance_criteria"
+    EXCLUSION = "exclusion"
+    DESIGN_PREFERENCE = "design_preference"
+    OUTPUT_FORMAT = "output_format"
+
+
+class RequirementProvenance(StrEnum):
+    """Who proposed a requirement: the model, the rules or a human."""
+
+    AI = "ai"
+    RULE = "rule"
+    HUMAN = "human"
+
+
+class EvidenceStatus(StrEnum):
+    """Result of deterministic quote verification (Spec Module 7)."""
+
+    VERIFIED = "verified"
+    INTERPRETIVE = "interpretive"
+    UNVERIFIED = "unverified"
+    REJECTED = "rejected"
+
+
+class EvidenceMatch(StrEnum):
+    """How the quotation was located inside the source text."""
+
+    EXACT = "exact"
+    NORMALIZED = "normalized"
+    NONE = "none"
+
+
+class AnalysisEngine(StrEnum):
+    """Who produced an analysis run's candidates."""
+
+    AI = "ai"
+    RULE = "rule"
+    HYBRID = "hybrid"
+
+
+class AnalysisStatus(StrEnum):
+    """Lifecycle of one analysis run."""
+
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 def sql_in_clause(column: str, values: Iterable[str]) -> str:
     """Render a portable ``column IN ('a', 'b')`` CHECK expression."""
     rendered = ", ".join(f"'{value}'" for value in values)
