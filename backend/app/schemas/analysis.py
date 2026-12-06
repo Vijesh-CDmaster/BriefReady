@@ -106,3 +106,14 @@ class RequirementUpdateRequest(BaseModel):
     statement: str | None = Field(default=None, min_length=1, max_length=4000)
     category: RequirementCategory | None = None
     status: RequirementStatus | None = None
+
+
+class RequirementCreateRequest(BaseModel):
+    """A manually added requirement."""
+
+    source_id: uuid.UUID
+    analysis_run_id: uuid.UUID | None = None
+    statement: str = Field(min_length=1, max_length=4000)
+    category: RequirementCategory
+    status: RequirementStatus = RequirementStatus.UNCLEAR
+    quote: str | None = None

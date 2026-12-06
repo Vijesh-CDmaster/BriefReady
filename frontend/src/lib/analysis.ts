@@ -154,11 +154,35 @@ export function reverifyRequirement(requirementId: string): Promise<Requirement>
 
 export function updateRequirement(
   requirementId: string,
-  patch: { statement?: string; status?: RequirementStatus },
+  patch: { statement?: string; category?: string; status?: RequirementStatus },
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
+  });
+}
+
+export function createRequirement(
+  projectId: string,
+  payload: {
+    source_id: string;
+    analysis_run_id?: string | null;
+    statement: string;
+    category: string;
+    status?: RequirementStatus;
+    quote?: string | null;
+  },
+): Promise<Requirement> {
+  return request<Requirement>(`/projects/${projectId}/requirements`, {
+    method: "POST",
+    body: JSON.stringify({
+      source_id: payload.source_id,
+      analysis_run_id: payload.analysis_run_id ?? null,
+      statement: payload.statement,
+      category: payload.category,
+      status: payload.status ?? "unclear",
+      quote: payload.quote ?? null,
+    }),
   });
 }
 

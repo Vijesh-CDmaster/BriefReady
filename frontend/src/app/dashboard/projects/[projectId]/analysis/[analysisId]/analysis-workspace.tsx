@@ -25,6 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  createRequirement,
   detectScope,
   getAnalysis,
   listScope,
@@ -114,6 +115,11 @@ export default function AnalysisWorkspace({
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeReason, setScopeReason] = useState<string>("");
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [manualStatement, setManualStatement] = useState<string>("");
+  const [manualCategory, setManualCategory] = useState<string>("functional");
+  const [manualStatus, setManualStatus] = useState<string>("unclear");
+  const [manualQuote, setManualQuote] = useState<string>("");
+  const [creating, setCreating] = useState<boolean>(false);
 
   const gridRef = useRef<HTMLDivElement | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
@@ -374,6 +380,37 @@ export default function AnalysisWorkspace({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (run) void loadScope();
   }, [run, loadScope]);
+
+  const createManual = async () => {
+    if (!run || !source) return;
+    if (manualStatement.trim().length < 1) {
+      toast.error("Statement is required.");
+      return;
+    }
+    setCreating(true);
+    try {
+      const created = await createRequirement(projectId, {
+        source_id: source.id,
+        analysis_run_id: run.id,
+        statement: manualStatement.trim(),
+        category: manualCategory,
+        status: manualStatus as RequirementStatus,
+        quote: manualQuote.trim() || null,
+      });
+      setRun((current) =>
+        current
+          ? { ...current, requirements: [...current.requirements, created] }
+          : current,
+      );
+      setManualStatement("");
+      setManualQuote("");
+      toast.success("Requirement added manually.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not create requirement");
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const refresh = async () => {
     setLoading(true);
@@ -782,6 +819,97 @@ export default function AnalysisWorkspace({
             {requirementsPanel}
             {detailPanel}
           </div>
+
+          {/* Manual requirement creation */}
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle className="text-base">Add requirement manually</CardTitle>
+              <CardDescription>
+                Create a requirement by hand. Confirmation still requires verified
+                evidence from the preserved source.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="manual-statement">Statement</Label>
+                <Textarea
+                  id="manual-statement"
+                  value={manualStatement}
+                  onChange={(e) => setManualStatement(e.target.value)}
+                  rows={2}
+                  placeholder="e.g. Payment gateway integration"
+                />
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="manual-category">Category</Label>
+                  <select
+                    id="manual-category"
+                    value={manualCategory}
+                    onChange={(e) => setManualCategory(e.target.value)}
+                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+                  >
+                    {[
+                      "functional",
+                      "non_functional",
+                      "feature",
+                      "integration",
+                      "tech_constraint",
+                      "design_preference",
+                      "content_asset",
+                      "role",
+                      "workflow",
+                      "deadline",
+                      "budget",
+                      "responsibility",
+                      "acceptance_criteria",
+                      "exclusion",
+                      "deliverable",
+                      "objective",
+                      "output_format",
+                    ].map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="manual-status">Status</Label>
+                  <select
+                    id="manual-status"
+                    value={manualStatus}
+                    onChange={(e) => setManualStatus(e.target.value)}
+                    className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="unclear">Unclear</option>
+                    <option value="suggested">Suggested</option>
+                    <option value="assumption">Assumption</option>
+                    <option value="to_be_confirmed">To be confirmed</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="manual-quote">Evidence quote (optional, must be in source)</Label>
+                <Textarea
+                  id="manual-quote"
+                  value={manualQuote}
+                  onChange={(e) => setManualQuote(e.target.value)}
+                  rows={2}
+                  placeholder="Exact quotation from the preserved request"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void createManual()}
+                disabled={creating || manualStatement.trim().length < 1}
+              >
+                {creating ? "Adding…" : "Add requirement"}
+              </Button>
+            </CardContent>
+          </Card>
 
           {/* Scope intelligence */}
           <Card className="mt-4">

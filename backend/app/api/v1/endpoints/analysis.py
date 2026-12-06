@@ -17,6 +17,7 @@ from app.core.errors import AppError, ErrorCode
 from app.models.analysis import AnalysisRun, Requirement
 from app.models.client_request import ClientRequest
 from app.modules.analysis.service import (
+    create_requirement,
     get_requirement,
     get_run,
     requirement_evidence,
@@ -32,6 +33,7 @@ from app.schemas.analysis import (
     AnalysisResponse,
     AnalysisRunSummary,
     EvidenceResponse,
+    RequirementCreateRequest,
     RequirementResponse,
     RequirementUpdateRequest,
 )
@@ -172,6 +174,37 @@ def update_requirement_endpoint(
         statement=payload.statement,
         category=payload.category.value if payload.category else None,
         status=payload.status.value if payload.status else None,
+    )
+    db.commit()
+    return _to_requirement(db, requirement)
+
+
+@router.post(
+    "/projects/{project_id}/requirements",
+    response_model=RequirementResponse,
+    status_code=201,
+    summary="Manually add a requirement",
+)
+def create_requirement_endpoint(
+    project_id: uuid.UUID,
+    payload: RequirementCreateRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> RequirementResponse:
+    project = require_project_permission(db, project_id, user, Permission.PROJECT_UPDATE)
+    source = db.get(ClientRequest, payload.source_id)
+    if source is None or source.project_id != project.id:
+        raise AppError(ErrorCode.SOURCE_NOT_FOUND, "Source not found.", 404)
+    requirement = create_requirement(
+        db,
+        project=project,
+        source=source,
+        user=user,
+        statement=payload.statement,
+        category=payload.category.value,
+        status=payload.status.value,
+        quote=payload.quote,
+        analysis_run_id=payload.analysis_run_id,
     )
     db.commit()
     return _to_requirement(db, requirement)

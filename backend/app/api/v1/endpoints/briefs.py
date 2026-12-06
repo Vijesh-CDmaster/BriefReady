@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import CurrentUser, DbSession, require_project_permission
+from app.api.v1.deps import AppSettings, CurrentUser, DbSession, require_project_permission
 from app.core.config import Settings
 from app.models import Brief, BriefDecision, BriefVersion, ClientRequest, Project, User
 from app.models.enums import SourceType
@@ -151,8 +151,17 @@ def update_brief(
         "definition_of_done",
         "pending_approvals",
         "deliverables_checklist",
-        "status",
     }
+    # Brief status changes must go through the dedicated approval workflow
+    # (POST /briefs/{id}/approve), which records a BriefDecision. Direct edits
+    # cannot silently flip an approved snapshot to another state.
+    if "status" in payload:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=403,
+            detail="Brief status can only be changed via the approval workflow.",
+        )
     for key, value in payload.items():
         if key in allowed:
             setattr(brief, key, value)
@@ -248,6 +257,7 @@ def add_reply(
     payload: dict[str, Any],
     db: DbSession,
     user: CurrentUser,
+    settings: AppSettings,
 ) -> dict[str, Any]:
     project = require_project_permission(db, project_id, user, Permission.PROJECT_UPDATE)
     text = (payload.get("text") or "").strip()
@@ -265,10 +275,9 @@ def add_reply(
     )
     db.add(source)
     db.flush()
-    settings = None
     # run analysis on the reply
     try:
-        run = run_analysis(db, project=project, source=source, user=user, settings=__import__("app.core.config", fromlist=["get_settings"]).get_settings())
+        run = run_analysis(db, project=project, source=source, user=user, settings=settings)
     except Exception:
         db.rollback()
         raise

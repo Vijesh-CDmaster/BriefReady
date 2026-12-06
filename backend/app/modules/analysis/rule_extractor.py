@@ -234,8 +234,28 @@ def vague_terms_in(sentence: str) -> list[str]:
     return [term for term in VAGUE_TERMS if term in lowered]
 
 
-def extract_requirements(text: str) -> list[RequirementCandidate]:
-    """Extract conservative, evidence-carrying candidates from raw text."""
+def _clauses(sentence: str) -> list[str]:
+    """Split a compound sentence into smaller requirement clauses."""
+    parts = re.split(r"\s*(?:,|;|\band\b|\bor\b)\s*", sentence, flags=re.IGNORECASE)
+    parts = [part.strip(" ,;") for part in parts if len(part.strip()) >= 4]
+    if len(parts) <= 1:
+        return [sentence]
+    return parts
+
+
+def _dedup_key(statement: str) -> str:
+    return _WHITESPACE.sub(" ", statement).strip().lower()
+
+
+def extract_requirements(
+    text: str, project_type: str | None = None
+) -> list[RequirementCandidate]:
+    """Extract conservative, evidence-carrying candidates from raw text.
+
+    Compound sentences are split into smaller clauses so multi-deliverable
+    requests do not collapse into a single vague requirement. ``project_type``
+    is accepted for mode-aware callers but does not relax evidence rules.
+    """
     if not text.strip():
         return []
 
@@ -249,21 +269,35 @@ def extract_requirements(text: str) -> list[RequirementCandidate]:
         if not explicit and not vague:
             continue
 
-        normalized = _WHITESPACE.sub(" ", sentence.text).strip()
-        key = normalized.lower()
-        if key in seen:
-            continue
-        seen.add(key)
+        for clause in _clauses(sentence.text):
+            normalized = _WHITESPACE.sub(" ", clause).strip()
+            if len(normalized) < 4:
+                continue
+            key = _dedup_key(normalized)
+            if key in seen:
+                continue
+            # Drop a clause that is already covered by a longer kept clause.
+            if any(key in existing or existing in key for existing in seen):
+                continue
+            seen.add(key)
 
-        candidates.append(
-            RequirementCandidate(
-                statement=normalized,
-                category=classify_category(sentence.text),
-                quote=sentence.text,
-                is_explicit=explicit,
-                confidence=None,
+            # The quotation is always the concrete clause itself, which must be a
+            # verifiable substring of the preserved source. We never fall back to
+            # the whole sentence as evidence for an individual clause: that would
+            # silently mark a sub-phrase as verified without checking it.
+            if clause not in text:
+                continue
+            candidates.append(
+                RequirementCandidate(
+                    statement=normalized,
+                    category=classify_category(
+                        normalized if len(normalized) > 12 else sentence.text
+                    ),
+                    quote=clause,
+                    is_explicit=explicit or has_commitment_cue(clause),
+                    confidence=None,
+                )
             )
-        )
     return candidates
 
 

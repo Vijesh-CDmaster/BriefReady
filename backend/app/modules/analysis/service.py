@@ -163,7 +163,7 @@ def run_analysis(
         notice = AI_FALLBACK_NOTICE
 
     if engine != AnalysisEngine.AI.value:
-        candidates = extract_requirements(source.raw_content)
+        candidates = extract_requirements(source.raw_content, project.project_type)
 
     seen: set[str] = set()
     created = 0
@@ -408,10 +408,107 @@ def get_requirement(db: Session, requirement_id: uuid.UUID) -> Requirement:
     return requirement
 
 
+def create_requirement(
+    db: Session,
+    *,
+    project: Project,
+    source: ClientRequest,
+    user: User,
+    statement: str,
+    category: str,
+    status: str = RequirementStatus.UNCLEAR.value,
+    quote: str | None = None,
+    analysis_run_id: uuid.UUID | None = None,
+) -> Requirement:
+    """Create a manually reviewed requirement without weakening evidence rules."""
+    if analysis_run_id is None:
+        run = db.scalars(
+            select(AnalysisRun)
+            .where(AnalysisRun.project_id == project.id)
+            .order_by(AnalysisRun.created_at.desc())
+            .limit(1)
+        ).first()
+        if run is None:
+            run = AnalysisRun(
+                workspace_id=project.workspace_id,
+                project_id=project.id,
+                source_request_id=source.id,
+                engine=AnalysisEngine.RULE.value,
+                status=AnalysisStatus.SUCCEEDED.value,
+            )
+            db.add(run)
+            db.flush()
+        analysis_run_id = run.id
+
+    if status not in HUMAN_EDITABLE_STATUSES and status not in COMMITTING_STATUSES:
+        raise AppError(ErrorCode.INVALID_INPUT, "Unknown requirement status.", 422)
+    if category not in {value.value for value in RequirementCategory}:
+        raise AppError(ErrorCode.INVALID_INPUT, "Unknown requirement category.", 422)
+
+    requirement = Requirement(
+        workspace_id=project.workspace_id,
+        project_id=project.id,
+        analysis_run_id=analysis_run_id,
+        category=category,
+        statement=statement.strip()[:4000],
+        status=RequirementStatus.SUGGESTED.value
+        if status in COMMITTING_STATUSES
+        else status,
+        is_explicit=True,
+        provenance=RequirementProvenance.HUMAN.value,
+    )
+    db.add(requirement)
+    db.flush()
+
+    if status in COMMITTING_STATUSES:
+        if not quote:
+            raise AppError(
+                ErrorCode.UNVERIFIED_REQUIREMENT,
+                "A confirmed requirement needs a verified quotation.",
+                409,
+            )
+        check = verify_quote(source.raw_content, quote)
+        if check.status != EvidenceStatus.VERIFIED.value:
+            raise AppError(
+                ErrorCode.UNVERIFIED_REQUIREMENT,
+                "The quotation could not be verified against the source.",
+                409,
+            )
+        db.add(
+            RequirementEvidence(
+                requirement_id=requirement.id,
+                workspace_id=project.workspace_id,
+                source_request_id=source.id,
+                quote=quote,
+                char_start=check.char_start,
+                char_end=check.char_end,
+                verification_status=check.status,
+                match_kind=check.match_kind,
+                source_sha256=source.content_sha256,
+                verified_at=datetime.now(timezone.utc),
+            )
+        )
+        db.flush()
+        requirement.status = status
+        db.flush()
+
+    db.add(
+        RequirementSource(
+            requirement_id=requirement.id,
+            workspace_id=project.workspace_id,
+            source_request_id=source.id,
+            relation="original",
+        )
+    )
+    db.flush()
+    return requirement
+
+
 __all__ = [
     "AI_FALLBACK_NOTICE",
     "HUMAN_EDITABLE_STATUSES",
     "classify_status",
+    "create_requirement",
     "get_requirement",
     "get_run",
     "requirement_evidence",
