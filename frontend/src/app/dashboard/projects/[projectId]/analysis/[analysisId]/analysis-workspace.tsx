@@ -32,6 +32,7 @@ import {
   listSources,
   reviewScopeFinding,
   resolveScopeFinding,
+  updateScopeFindingImportance,
   reverifyRequirement,
   sourceIdOf,
   updateRequirement,
@@ -112,6 +113,35 @@ export default function AnalysisWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<string>("requirements");
   const [scopeFindings, setScopeFindings] = useState<ScopeFinding[]>([]);
+  const [missingImportanceFilter, setMissingImportanceFilter] = useState<string>("all");
+  const [missingStatusFilter, setMissingStatusFilter] = useState<string>("all");
+  const [missingReason, setMissingReason] = useState<string>("");
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [changingImportanceId, setChangingImportanceId] = useState<string | null>(null);
+
+  const missingFindings = useMemo(
+    () =>
+      scopeFindings.filter((f) => {
+        if (f.kind !== "gap") return false;
+        if (
+          missingImportanceFilter !== "all" &&
+          (f.importance ?? "") !== missingImportanceFilter
+        )
+          return false;
+        if (missingStatusFilter !== "all" && f.status !== missingStatusFilter)
+          return false;
+        return true;
+      }),
+    [scopeFindings, missingImportanceFilter, missingStatusFilter],
+  );
+
+  const unansweredMissingCount = useMemo(
+    () =>
+      scopeFindings.filter(
+        (f) => f.kind === "gap" && (f.status === "open" || f.status === "under_review"),
+      ).length,
+    [scopeFindings],
+  );
   const [scopeLoading, setScopeLoading] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeReason, setScopeReason] = useState<string>("");
@@ -430,6 +460,48 @@ export default function AnalysisWorkspace({
       toast.error(cause instanceof Error ? cause.message : "Could not dismiss");
     } finally {
       setResolvingId(null);
+    }
+  };
+
+  const markNotApplicable = async (finding: ScopeFinding) => {
+    if (missingReason.trim().length < 3) {
+      toast.error("Enter a reason (at least 3 characters) for not applicable.");
+      return;
+    }
+    setMarkingId(finding.id);
+    try {
+      const updated = await resolveScopeFinding(
+        finding.id,
+        "not_applicable",
+        missingReason.trim(),
+      );
+      setScopeFindings((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setMissingReason("");
+      toast.success("Marked as not applicable.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not mark not applicable");
+    } finally {
+      setMarkingId(null);
+    }
+  };
+
+  const changeImportance = async (
+    finding: ScopeFinding,
+    importance: "required" | "recommended" | "optional" | "not_applicable",
+  ) => {
+    setChangingImportanceId(finding.id);
+    try {
+      const updated = await updateScopeFindingImportance(finding.id, importance);
+      setScopeFindings((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      toast.success("Importance updated.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not update importance");
+    } finally {
+      setChangingImportanceId(null);
     }
   };
 
@@ -1179,6 +1251,142 @@ export default function AnalysisWorkspace({
                   </li>
                 ))}
               </ul>
+            </CardContent>
+          </Card>
+
+          {/* Missing information */}
+          <Card className="mt-4">
+            <CardHeader className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">Missing information</CardTitle>
+                <Badge variant="secondary">
+                  {unansweredMissingCount} unanswered
+                </Badge>
+              </div>
+              <CardDescription>
+                Information required to understand and execute the project that has
+                not yet been provided. Importance and status are tracked
+                separately; marking an item not applicable records a human
+                decision and is never treated as answered.
+              </CardDescription>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <select
+                  value={missingImportanceFilter}
+                  onChange={(e) => setMissingImportanceFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by importance"
+                >
+                  <option value="all">All importance</option>
+                  <option value="required">Required</option>
+                  <option value="recommended">Recommended</option>
+                  <option value="optional">Optional</option>
+                  <option value="not_applicable">Not applicable</option>
+                </select>
+                <select
+                  value={missingStatusFilter}
+                  onChange={(e) => setMissingStatusFilter(e.target.value)}
+                  className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  aria-label="Filter by status"
+                >
+                  <option value="all">All statuses</option>
+                  <option value="open">Open</option>
+                  <option value="under_review">Under review</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="dismissed">Dismissed</option>
+                  <option value="not_applicable">Not applicable</option>
+                </select>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {scopeLoading ? (
+                <p className="text-sm text-muted-foreground">Loading…</p>
+              ) : scopeError ? (
+                <p className="text-sm text-[var(--state-missing-fg)]" role="alert">
+                  {scopeError}
+                </p>
+              ) : missingFindings.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No missing-information items match these filters.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {missingFindings.map((finding) => (
+                    <li
+                      key={finding.id}
+                      className="rounded-lg border border-border bg-card p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant={
+                            finding.importance === "required"
+                              ? "destructive"
+                              : "secondary"
+                          }
+                          className="text-[10px]"
+                        >
+                          {finding.importance ?? "unclassified"}
+                        </Badge>
+                        <span className="font-medium">{finding.title}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {finding.status}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                      {finding.requirement_id ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Related requirement: {finding.requirement_id}
+                        </p>
+                      ) : null}
+                      {finding.resolution_reason ? (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Reason: {finding.resolution_reason}
+                        </p>
+                      ) : null}
+                      {finding.status === "open" ||
+                      finding.status === "under_review" ? (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <select
+                            value={finding.importance ?? "recommended"}
+                            disabled={changingImportanceId === finding.id}
+                            onChange={(e) =>
+                              void changeImportance(
+                                finding,
+                                e.target.value as
+                                  | "required"
+                                  | "recommended"
+                                  | "optional"
+                                  | "not_applicable",
+                              )
+                            }
+                            className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                            aria-label="Change importance"
+                          >
+                            <option value="required">Required</option>
+                            <option value="recommended">Recommended</option>
+                            <option value="optional">Optional</option>
+                            <option value="not_applicable">Not applicable</option>
+                          </select>
+                          <Input
+                            value={missingReason}
+                            onChange={(e) => setMissingReason(e.target.value)}
+                            placeholder="Not-applicable reason…"
+                            className="h-8 max-w-xs text-xs"
+                          />
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="destructive"
+                            disabled={markingId === finding.id}
+                            onClick={() => void markNotApplicable(finding)}
+                          >
+                            Mark not applicable
+                          </Button>
+                        </div>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </CardContent>
           </Card>
         </>

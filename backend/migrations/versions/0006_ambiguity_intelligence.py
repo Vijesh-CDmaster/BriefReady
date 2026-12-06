@@ -54,6 +54,7 @@ def upgrade() -> None:
 
     # Update status CHECK to include under_review.
     op.execute("ALTER TABLE scope_findings DROP CONSTRAINT IF EXISTS status")
+    op.execute("ALTER TABLE scope_findings DROP CONSTRAINT IF EXISTS ck_scope_findings_status")
     op.create_check_constraint(
         "status",
         "scope_findings",

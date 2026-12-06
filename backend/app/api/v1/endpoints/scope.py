@@ -15,6 +15,7 @@ from app.modules.workspaces.permissions import Permission
 from app.schemas.scope import (
     FindingList,
     FindingResponse,
+    ImportanceUpdateRequest,
     ResolveRequest,
     ScopeSummary,
 )
@@ -23,6 +24,7 @@ from app.modules.analysis.scope_service import (
     list_findings,
     resolve,
     start_review,
+    update_importance,
     VALID_TRANSITIONS,
 )
 
@@ -98,6 +100,7 @@ def get_scope(
     finding_status: str | None = Query(default=None, alias="status"),
     category: str | None = Query(default=None),
     severity: str | None = Query(default=None),
+    importance: str | None = Query(default=None),
     requirement_id: uuid.UUID | None = Query(default=None),
 ) -> FindingList:
     require_project_permission(db, project_id, user, Permission.PROJECT_READ)
@@ -108,6 +111,7 @@ def get_scope(
         status=finding_status,
         category=category,
         severity=severity,
+        importance=importance,
         requirement_id=requirement_id,
     )
     return _as_list(findings, project_id)
@@ -170,6 +174,32 @@ def review_finding(
     db.refresh(finding)
     return finding
 
+
+@router.patch("/scope-findings/{finding_id}/importance", response_model=FindingResponse)
+def update_finding_importance(
+    finding_id: uuid.UUID,
+    payload: ImportanceUpdateRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> ScopeFinding:
+    finding = _get_finding_or_404(db, finding_id)
+    require_project_permission(db, finding.project_id, user, Permission.PROJECT_UPDATE)
+    project = db.get(Project, finding.project_id)
+    workspace_id = project.workspace_id if project else None
+    try:
+        update_importance(
+            db,
+            finding,
+            importance=payload.importance,
+            user_id=user.id,
+            workspace_id=workspace_id,
+            project_id=finding.project_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.commit()
+    db.refresh(finding)
+    return finding
 
 @router.post("/scope-findings/{finding_id}/resolve", response_model=FindingResponse)
 def resolve_finding(

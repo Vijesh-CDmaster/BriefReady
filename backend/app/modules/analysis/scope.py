@@ -188,6 +188,8 @@ class GapFinding:
     key: str
     title: str
     why_it_matters: str
+    #: Information importance (required/recommended/optional). Milestone 3.
+    importance: str = "recommended"
 
 
 @dataclass(frozen=True)
@@ -283,6 +285,75 @@ def detect_ambiguities(text: str) -> list[AmbiguityFinding]:
     return findings
 
 
+#: Information-importance assignment for missing-decision gaps (Milestone 3).
+#:
+#: Required = essential to define scope or make a reliable implementation
+#: decision; its absence blocks estimation/scheduling.
+#: Recommended = substantially improves clarity but does not necessarily block
+#: initial progress.
+#: Optional = useful but not essential.
+#:
+#: Assignment is deterministic and keyed on the gap key; keys not listed default
+#: to "recommended". Human reviewers may override importance where permitted.
+GAP_IMPORTANCE: dict[str, str] = {
+    # Core scoping decisions: required.
+    "deliverables": "required",
+    "deadline": "required",
+    "budget": "required",
+    "pages": "required",
+    "platforms": "required",
+    "billing": "required",
+    "catalogue": "required",
+    "payments": "required",
+    "contract": "required",
+    "trigger": "required",
+    "structure": "required",
+    "task": "required",
+    "goal": "required",
+    "roles": "required",
+    "readers": "required",
+    "audience": "required",
+    # Recommended: clarifies scope but rarely blocks initial progress.
+    "content_ownership": "recommended",
+    "hosting": "recommended",
+    "integrations": "recommended",
+    "acceptance": "recommended",
+    "copy": "recommended",
+    "offline": "recommended",
+    "notifications": "recommended",
+    "store_release": "recommended",
+    "backend": "recommended",
+    "data_retention": "recommended",
+    "onboarding": "recommended",
+    "shipping": "recommended",
+    "returns": "recommended",
+    "auth": "recommended",
+    "rate_limits": "recommended",
+    "failure_handling": "recommended",
+    "volume": "recommended",
+    "tone": "recommended",
+    "publishing_format": "recommended",
+    "copyright": "recommended",
+    "logo_type": "recommended",
+    "files": "recommended",
+    "trademark": "recommended",
+    "data": "recommended",
+    "labels": "recommended",
+    "metrics": "recommended",
+    "privacy": "recommended",
+    "human_review": "recommended",
+    # Optional: nice-to-have, not essential.
+    "analytics": "optional",
+    "monitoring": "optional",
+    "revisions": "optional",
+}
+
+
+def gap_importance(key: str) -> str:
+    """Deterministic importance for a gap key (defaults to recommended)."""
+    return GAP_IMPORTANCE.get(key, "recommended")
+
+
 def detect_gaps(text: str, project_type: str | None, requirements: list[str]) -> list[GapFinding]:
     """Missing decisions for the project type, minus anything the text covers."""
     lowered = " ".join([text, *requirements]).lower()
@@ -291,7 +362,41 @@ def detect_gaps(text: str, project_type: str | None, requirements: list[str]) ->
         tokens = {key, *key.split("_")}
         if any(token in lowered for token in tokens if len(token) > 3):
             continue
-        gaps.append(GapFinding(key=key, title=title, why_it_matters=why))
+        gaps.append(
+            GapFinding(
+                key=key,
+                title=title,
+                why_it_matters=why,
+                importance=gap_importance(key),
+            )
+        )
+    if not any(hint in lowered for hint in DEADLINE_HINTS):
+        gaps.append(
+            GapFinding(
+                key="deadline",
+                title="Delivery date",
+                why_it_matters="No date was given, so no schedule or commitment can be made.",
+                importance="required",
+            )
+        )
+    if not any(hint in lowered for hint in BUDGET_HINTS):
+        gaps.append(
+            GapFinding(
+                key="budget",
+                title="Budget",
+                why_it_matters="Without a budget, the approach and scope cannot be matched to it.",
+                importance="required",
+            )
+        )
+    # Deduplicate deadline/budget if already added by schema (general schema includes them).
+    seen_keys: set[str] = set()
+    deduped: list[GapFinding] = []
+    for gap in gaps:
+        if gap.key in seen_keys:
+            continue
+        seen_keys.add(gap.key)
+        deduped.append(gap)
+    return deduped
     if not any(hint in lowered for hint in DEADLINE_HINTS):
         gaps.append(
             GapFinding(

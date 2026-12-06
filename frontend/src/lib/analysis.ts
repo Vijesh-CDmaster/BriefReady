@@ -308,6 +308,7 @@ export interface ScopeFinding {
   priority: "blocker" | "high" | "medium" | "low";
   severity: "critical" | "high" | "medium" | "low" | null;
   ambiguity_category: string | null;
+  importance: "required" | "recommended" | "optional" | "not_applicable" | null;
   requirement_id: string | null;
   reviewed_by_id: string | null;
   reviewed_at: string | null;
@@ -350,6 +351,7 @@ export function listScope(
   status?: string,
   category?: string,
   severity?: string,
+  importance?: string,
   requirementId?: string,
 ): Promise<ScopeFindingList> {
   const params = new URLSearchParams();
@@ -357,6 +359,7 @@ export function listScope(
   if (status) params.set("status", status);
   if (category) params.set("category", category);
   if (severity) params.set("severity", severity);
+  if (importance) params.set("importance", importance);
   if (requirementId) params.set("requirement_id", requirementId);
   const qs = params.toString();
   return request<ScopeFindingList>(
@@ -380,11 +383,21 @@ export function getScopeSummary(projectId: string): Promise<ScopeSummary> {
 
 export function resolveScopeFinding(
   findingId: string,
-  status: "resolved" | "dismissed",
+  status: "resolved" | "dismissed" | "not_applicable",
   reason: string,
 ): Promise<ScopeFinding> {
   return request<ScopeFinding>(`/scope-findings/${findingId}/resolve`, {
     method: "POST",
     body: JSON.stringify({ status, reason }),
+  });
+}
+
+export function updateScopeFindingImportance(
+  findingId: string,
+  importance: "required" | "recommended" | "optional" | "not_applicable",
+): Promise<ScopeFinding> {
+  return request<ScopeFinding>(`/scope-findings/${findingId}/importance`, {
+    method: "PATCH",
+    body: JSON.stringify({ importance }),
   });
 }

@@ -20,10 +20,11 @@ FINDING_ENTITY = "scope_finding"
 
 # Valid lifecycle transitions (Milestone 2).
 VALID_TRANSITIONS: dict[str, set[str]] = {
-    "open": {"under_review", "resolved", "dismissed"},
-    "under_review": {"resolved", "dismissed", "open"},
+    "open": {"under_review", "resolved", "dismissed", "not_applicable"},
+    "under_review": {"resolved", "dismissed", "not_applicable", "open"},
     "resolved": set(),
     "dismissed": set(),
+    "not_applicable": set(),
 }
 
 
@@ -99,6 +100,7 @@ def detect_and_store(
         ambiguity_category: str | None = None,
         severity: str | None = None,
         requirement_id: uuid.UUID | None = None,
+        importance: str | None = None,
     ) -> ScopeFinding:
         print_key = _fingerprint(kind, key)
         finding = known.get(print_key)
@@ -118,6 +120,7 @@ def detect_and_store(
                 extra=extra,
                 ambiguity_category=ambiguity_category,
                 requirement_id=requirement_id,
+                importance=importance,
                 status="open",
             )
             db.add(finding)
@@ -148,6 +151,8 @@ def detect_and_store(
                 finding.severity = severity or _priority_to_severity(priority)
                 finding.ambiguity_category = ambiguity_category
                 finding.requirement_id = finding.requirement_id or requirement_id
+                if finding.importance is None:
+                    finding.importance = importance
         stored.append(finding)
         return finding
 
@@ -171,14 +176,16 @@ def detect_and_store(
     for gap in report.gaps:
         # Map gap keys to ambiguity-ish categories for filtering consistency.
         gap_category = "unclear_deliverables" if gap.key in {"deliverables"} else None
+        gap_priority = "high" if gap.key in {"deliverables", "deadline", "budget"} else "medium"
         upsert(
             kind="gap",
             key=gap.key,
             title=f"Missing decision: {gap.title}",
             detail=gap.why_it_matters,
-            priority="high" if gap.key in {"deliverables", "deadline"} else "medium",
-            extra={"decision_key": gap.key},
+            priority=gap_priority,
+            extra={"decision_key": gap.key, "project_type": project.project_type},
             ambiguity_category=gap_category,
+            importance=gap.importance,
         )
 
     for index, conflict in enumerate(report.conflicts):
@@ -205,6 +212,7 @@ def list_findings(
     status: str | None = None,
     category: str | None = None,
     severity: str | None = None,
+    importance: str | None = None,
     requirement_id: uuid.UUID | None = None,
 ) -> list[ScopeFinding]:
     stmt = select(ScopeFinding).where(ScopeFinding.project_id == project_id)
@@ -216,6 +224,8 @@ def list_findings(
         stmt = stmt.where(ScopeFinding.ambiguity_category == category)
     if severity:
         stmt = stmt.where(ScopeFinding.severity == severity)
+    if importance:
+        stmt = stmt.where(ScopeFinding.importance == importance)
     if requirement_id:
         stmt = stmt.where(ScopeFinding.requirement_id == requirement_id)
     stmt = stmt.order_by(
@@ -281,10 +291,16 @@ def resolve(
     finding.resolved_at = datetime.now(timezone.utc)
     db.flush()
     if workspace_id is not None:
+        if status == "resolved":
+            action = "finding_resolved"
+        elif status == "not_applicable":
+            action = "finding_marked_not_applicable"
+        else:
+            action = "finding_dismissed"
         record_event(
             db,
             workspace_id=workspace_id,
-            action="finding_resolved" if status == "resolved" else "finding_dismissed",
+            action=action,
             entity_type=FINDING_ENTITY,
             entity_id=finding.id,
             actor_user_id=user_id,
@@ -292,5 +308,35 @@ def resolve(
             old_value={"status": old_status},
             new_value={"status": status},
             reason=reason.strip(),
+        )
+    return finding
+
+
+def update_importance(
+    db: Session,
+    finding: ScopeFinding,
+    *,
+    importance: str,
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> ScopeFinding:
+    """Record a human importance change (Milestone 3). Preserves status."""
+    if importance not in ("required", "recommended", "optional", "not_applicable"):
+        raise ValueError("importance must be required, recommended, optional or not_applicable.")
+    old = finding.importance
+    finding.importance = importance
+    db.flush()
+    if workspace_id is not None:
+        record_event(
+            db,
+            workspace_id=workspace_id,
+            action="finding_importance_changed",
+            entity_type=FINDING_ENTITY,
+            entity_id=finding.id,
+            actor_user_id=user_id,
+            project_id=project_id or finding.project_id,
+            old_value={"importance": old},
+            new_value={"importance": importance},
         )
     return finding

@@ -20,6 +20,7 @@ class FindingResponse(BaseModel):
     priority: str
     severity: str | None = None
     ambiguity_category: str | None = None
+    importance: str | None = None
     requirement_id: uuid.UUID | None = None
     reviewed_by_id: uuid.UUID | None = None
     reviewed_at: datetime | None = None
@@ -52,6 +53,19 @@ class ScopeSummary(BaseModel):
     resolved: int
 
 
+class ImportanceUpdateRequest(BaseModel):
+    importance: str = Field(min_length=1, max_length=20)
+
+    @field_validator("importance")
+    @classmethod
+    def _known_importance(cls, value: str) -> str:
+        if value not in {"required", "recommended", "optional", "not_applicable"}:
+            raise ValueError(
+                "importance must be 'required', 'recommended', 'optional' or 'not_applicable'"
+            )
+        return value
+
+
 class ResolveRequest(BaseModel):
     status: str = "resolved"
     reason: str = Field(min_length=3, max_length=2000)
@@ -59,6 +73,6 @@ class ResolveRequest(BaseModel):
     @field_validator("status")
     @classmethod
     def _known_status(cls, value: str) -> str:
-        if value not in {"resolved", "dismissed"}:
-            raise ValueError("status must be 'resolved' or 'dismissed'")
+        if value not in {"resolved", "dismissed", "not_applicable"}:
+            raise ValueError("status must be 'resolved', 'dismissed' or 'not_applicable'")
         return value

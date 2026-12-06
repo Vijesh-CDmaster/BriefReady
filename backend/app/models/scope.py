@@ -24,10 +24,12 @@ from app.db.base import Base, TimestampMixin
 from app.models.enums import sql_in_clause
 
 FINDING_KINDS = ("ambiguity", "gap", "conflict", "risk")
-FINDING_STATUSES = ("open", "under_review", "resolved", "dismissed")
+FINDING_STATUSES = ("open", "under_review", "resolved", "dismissed", "not_applicable")
 FINDING_PRIORITIES = ("blocker", "high", "medium", "low")
 #: Severity levels for ambiguity intelligence (Milestone 2).
 FINDING_SEVERITIES = ("critical", "high", "medium", "low")
+#: Information-importance levels for missing-information intelligence (Milestone 3).
+FINDING_IMPORTANCES = ("required", "recommended", "optional", "not_applicable")
 #: Extensible ambiguity categories (Milestone 2).
 AMBIGUITY_CATEGORIES = (
     "unclear_functionality",
@@ -67,6 +69,10 @@ class ScopeFinding(Base, TimestampMixin):
             "'unclear_deliverables','unclear_technical_expectations','unclear_constraints')",
             name="ambiguity_category",
         ),
+        CheckConstraint(
+            "importance IS NULL OR importance IN ('required','recommended','optional','not_applicable')",
+            name="importance",
+        ),
         UniqueConstraint(
             "project_id", "fingerprint", name="uq_scope_findings_fingerprint"
         ),
@@ -74,6 +80,7 @@ class ScopeFinding(Base, TimestampMixin):
         Index("ix_scope_findings_kind", "project_id", "kind"),
         Index("ix_scope_findings_requirement_id", "requirement_id"),
         Index("ix_scope_findings_severity", "project_id", "severity"),
+        Index("ix_scope_findings_importance", "project_id", "importance"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -95,6 +102,9 @@ class ScopeFinding(Base, TimestampMixin):
     severity: Mapped[str | None] = mapped_column(String(10), nullable=True)
     #: Ambiguity category (only set for kind='ambiguity').
     ambiguity_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: Information importance for missing-information findings (Milestone 3).
+    #: required | recommended | optional | not_applicable.
+    importance: Mapped[str | None] = mapped_column(String(20), nullable=True)
     #: Related requirement, when a reliable link exists.
     requirement_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
