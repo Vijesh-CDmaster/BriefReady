@@ -9,6 +9,8 @@ from app.models.analysis import (
     UnverifiedRequirementError,
 )
 from app.models.audit_event import AuditEvent, AuditEventImmutableError
+from app.models.dependency import RequirementDependency
+from app.models.dependency import RequirementDependency
 from app.models.auth_session import AuthSession
 from app.models.brief import (
     Brief,
@@ -57,6 +59,8 @@ __all__ = [
     "BriefVersion",
     "ClarificationQuestion",
     "ClientRequest",
+    "RequirementDependency",
+    "RequirementDependency",
     "COMMITTING_STATUSES",
     "EvidenceImmutableError",
     "EvidenceMatch",
