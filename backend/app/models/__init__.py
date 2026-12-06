@@ -10,6 +10,12 @@ from app.models.analysis import (
 )
 from app.models.audit_event import AuditEvent, AuditEventImmutableError
 from app.models.auth_session import AuthSession
+from app.models.brief import (
+    Brief,
+    BriefDecision,
+    BriefVersion,
+    ClarificationQuestion,
+)
 from app.models.client_request import (
     ClientRequest,
     EvidenceImmutableError,
@@ -35,6 +41,7 @@ from app.models.enums import (
 from app.models.membership import WorkspaceMember
 from app.models.password_reset import PasswordResetToken
 from app.models.project import Project
+from app.models.scope import ScopeFinding
 from app.models.user import User
 from app.models.workspace import Workspace
 
@@ -45,6 +52,10 @@ __all__ = [
     "AuditEvent",
     "AuditEventImmutableError",
     "AuthSession",
+    "Brief",
+    "BriefDecision",
+    "BriefVersion",
+    "ClarificationQuestion",
     "ClientRequest",
     "COMMITTING_STATUSES",
     "EvidenceImmutableError",
@@ -57,6 +68,7 @@ __all__ = [
     "PasswordResetToken",
     "Project",
     "ProjectMode",
+    "ScopeFinding",
     "ProjectStatus",
     "ProjectType",
     "Requirement",

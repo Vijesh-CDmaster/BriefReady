@@ -158,13 +158,23 @@ export default function ProjectPage() {
           </p>
         </div>
 
-        <Button
-          nativeButton={false}
-          render={<Link href={`/dashboard/projects/${projectId}/analyse`} />}
-        >
-          <Sparkles className="size-4" aria-hidden="true" />
-          Analyse requests
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/brief`} />}
+          >
+            <FileText className="size-4" aria-hidden="true" />
+            Brief
+          </Button>
+          <Button
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/analyse`} />}
+          >
+            <Sparkles className="size-4" aria-hidden="true" />
+            Analyse requests
+          </Button>
+        </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">

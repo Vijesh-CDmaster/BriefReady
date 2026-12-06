@@ -25,8 +25,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  detectScope,
   getAnalysis,
+  listScope,
   listSources,
+  resolveScopeFinding,
   reverifyRequirement,
   sourceIdOf,
   updateRequirement,
@@ -34,6 +37,7 @@ import {
   type ProjectSource,
   type Requirement,
   type RequirementStatus,
+  type ScopeFinding,
 } from "@/lib/analysis";
 import { MICRO_TRANSITION } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -105,6 +109,11 @@ export default function AnalysisWorkspace({
   );
   const [error, setError] = useState<string | null>(null);
   const [mobileTab, setMobileTab] = useState<string>("requirements");
+  const [scopeFindings, setScopeFindings] = useState<ScopeFinding[]>([]);
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [scopeError, setScopeError] = useState<string | null>(null);
+  const [scopeReason, setScopeReason] = useState<string>("");
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   const gridRef = useRef<HTMLDivElement | null>(null);
   const markRef = useRef<HTMLElement | null>(null);
@@ -306,6 +315,65 @@ export default function AnalysisWorkspace({
       setSaving(false);
     }
   };
+
+  const loadScope = useCallback(async () => {
+    if (!projectId) return;
+    setScopeLoading(true);
+    setScopeError(null);
+    try {
+      const list = await listScope(projectId);
+      setScopeFindings(list.items);
+    } catch (cause) {
+      setScopeError(cause instanceof Error ? cause.message : "Could not load scope findings");
+    } finally {
+      setScopeLoading(false);
+    }
+  }, [projectId]);
+
+  const runScopeDetect = async () => {
+    setScopeLoading(true);
+    setScopeError(null);
+    try {
+      const list = await detectScope(projectId);
+      setScopeFindings(list.items);
+      toast.success(`Detected ${list.total} scope finding${list.total === 1 ? "" : "s"}.`);
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not detect scope";
+      setScopeError(msg);
+      toast.error(msg);
+    } finally {
+      setScopeLoading(false);
+    }
+  };
+
+  const resolveFinding = async (finding: ScopeFinding) => {
+    if (scopeReason.trim().length < 3) {
+      toast.error("Enter a resolution reason (at least 3 characters).");
+      return;
+    }
+    setResolvingId(finding.id);
+    try {
+      const updated = await resolveScopeFinding(
+        finding.id,
+        "resolved",
+        scopeReason.trim(),
+      );
+      setScopeFindings((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setScopeReason("");
+      toast.success("Finding resolved.");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Could not resolve");
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (run) void loadScope();
+  }, [run, loadScope]);
 
   const refresh = async () => {
     setLoading(true);
@@ -714,6 +782,98 @@ export default function AnalysisWorkspace({
             {requirementsPanel}
             {detailPanel}
           </div>
+
+          {/* Scope intelligence */}
+          <Card className="mt-4">
+            <CardHeader className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">Scope intelligence</CardTitle>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void runScopeDetect()}
+                  disabled={scopeLoading}
+                >
+                  {scopeLoading ? "Detecting…" : "Run detection"}
+                </Button>
+              </div>
+              <CardDescription>
+                Ambiguities, missing decisions and conflicts over the preserved
+                request. Findings are advisory and never confirm a requirement.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {scopeError ? (
+                <p className="text-sm text-[var(--state-missing-fg)]" role="alert">
+                  {scopeError}
+                </p>
+              ) : null}
+              {scopeFindings.length === 0 && !scopeLoading ? (
+                <p className="text-sm text-muted-foreground">
+                  No findings yet. Run detection to surface ambiguities, gaps and
+                  conflicts.
+                </p>
+              ) : null}
+              <ul className="space-y-2">
+                {scopeFindings.map((finding) => (
+                  <li
+                    key={finding.id}
+                    className="rounded-lg border border-border bg-card p-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline" className="uppercase text-[10px]">
+                        {finding.kind}
+                      </Badge>
+                      <Badge
+                        variant={
+                          finding.priority === "blocker" ? "destructive" : "secondary"
+                        }
+                        className="text-[10px]"
+                      >
+                        {finding.priority}
+                      </Badge>
+                      <span className="font-medium">{finding.title}</span>
+                      {finding.status !== "open" ? (
+                        <Badge variant="outline" className="text-[10px]">
+                          {finding.status}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                    {finding.quote ? (
+                      <p className="mt-1 font-mono text-xs text-foreground/80">
+                        “{finding.quote}”
+                      </p>
+                    ) : null}
+                    {finding.status === "open" ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Input
+                          value={scopeReason}
+                          onChange={(e) => setScopeReason(e.target.value)}
+                          placeholder="Resolution reason…"
+                          className="h-8 max-w-xs text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={resolvingId === finding.id}
+                          onClick={() => void resolveFinding(finding)}
+                        >
+                          Resolve
+                        </Button>
+                      </div>
+                    ) : finding.resolution_reason ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Reason: {finding.resolution_reason}
+                      </p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
         </>
       )}
     </div>

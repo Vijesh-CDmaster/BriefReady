@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 router = APIRouter(tags=["sources"])
 
 MIN_SOURCE_LENGTH = 20
+MAX_SOURCE_LENGTH = 50000
 
 
 def _to_response(source: ClientRequest) -> SourceResponse:
@@ -45,6 +46,12 @@ def create_source(
         raise AppError(
             ErrorCode.SOURCE_EMPTY,
             f"Request text must be at least {MIN_SOURCE_LENGTH} characters.",
+            422,
+        )
+    if len(text) > MAX_SOURCE_LENGTH:
+        raise AppError(
+            ErrorCode.SOURCE_EMPTY,
+            f"Request text must be at most {MAX_SOURCE_LENGTH} characters.",
             422,
         )
 

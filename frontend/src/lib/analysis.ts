@@ -163,10 +163,183 @@ export function updateRequirement(
 }
 
 /** The source id of a run, tolerating either field name. */
+export interface Brief {
+  id: string;
+  project_id: string;
+  title: string;
+  overview: string | null;
+  business_objective: string | null;
+  target_users: string | null;
+  confirmed_deliverables: string[];
+  functional_requirements: string[];
+  non_functional_requirements: string[];
+  technical_requirements: string[];
+  design_requirements: string[];
+  content_requirements: string[];
+  integrations: string[];
+  client_responsibilities: string[];
+  developer_responsibilities: string[];
+  deadlines: string[];
+  budget: string[];
+  constraints: string[];
+  exclusions: string[];
+  unclear: string[];
+  missing: string[];
+  conflicts: string[];
+  acceptance_criteria: string[];
+  definition_of_done: string[];
+  pending_approvals: string[];
+  deliverables_checklist: { title: string; done: boolean }[];
+  readiness_score: number | null;
+  status: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  priority: string;
+  status: string;
+  finding_id: string | null;
+  answer_options: string[];
+}
+
+export async function createBrief(projectId: string): Promise<{ id: string }> {
+  return request<{ id: string }>(`/projects/${projectId}/briefs`, { method: "POST" });
+}
+
+export function listBriefs(projectId: string): Promise<{ items: { id: string; title: string; status: string; readiness_score: number | null; created_at: string }[] }> {
+  return request(`/projects/${projectId}/briefs`);
+}
+
+export function getBrief(briefId: string): Promise<Brief> {
+  return request<Brief>(`/briefs/${briefId}`);
+}
+
+export function updateBrief(briefId: string, patch: Partial<Brief>): Promise<{ id: string }> {
+  return request<{ id: string }>(`/briefs/${briefId}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function exportBriefUrl(briefId: string, format: "md" | "csv"): string {
+  return `/api/v1/briefs/${briefId}/export?format=${format}`;
+}
+
+export function generateQuestions(projectId: string): Promise<{ count: number; ids: string[] }> {
+  return request<{ count: number; ids: string[] }>(`/projects/${projectId}/questions/generate`, {
+    method: "POST",
+  });
+}
+
+export function listQuestions(projectId: string): Promise<{ items: ClarificationQuestion[] }> {
+  return request<{ items: ClarificationQuestion[] }>(`/projects/${projectId}/questions`);
+}
+
+export function updateQuestion(questionId: string, patch: { status?: string }): Promise<{ id: string }> {
+  return request<{ id: string }>(`/questions/${questionId}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function addReply(projectId: string, text: string): Promise<{ source_id: string; analysis_id: string }> {
+  return request<{ source_id: string; analysis_id: string }>(`/projects/${projectId}/replies`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export function createBriefVersion(briefId: string, reason?: string): Promise<{ id: string; version_number: number }> {
+  return request<{ id: string; version_number: number }>(`/briefs/${briefId}/versions`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason ?? null }),
+  });
+}
+
+export function listBriefVersions(briefId: string): Promise<{ items: { id: string; version_number: number; created_at: string; reason: string | null }[] }> {
+  return request(`/briefs/${briefId}/versions`);
+}
+
+export function approveBrief(briefId: string, action: "approve" | "reject", reason?: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/briefs/${briefId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ action, reason: reason ?? null }),
+  });
+}
+
 export function sourceIdOf(run: AnalysisRun): string {
   return (
     run.source_request_id ??
     (run as unknown as { source_id?: string }).source_id ??
     ""
   );
+}
+
+export interface ScopeFinding {
+  id: string;
+  project_id: string;
+  source_id: string | null;
+  kind: "ambiguity" | "gap" | "conflict" | "risk";
+  priority: "blocker" | "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  quote: string | null;
+  char_start: number | null;
+  char_end: number | null;
+  status: "open" | "resolved" | "dismissed";
+  resolution_reason: string | null;
+  resolved_at: string | null;
+  detected_at: string;
+  extra: Record<string, unknown> | null;
+}
+
+export interface ScopeFindingList {
+  items: ScopeFinding[];
+  total: number;
+  counts: Record<string, number>;
+}
+
+export interface ScopeSummary {
+  ambiguities: number;
+  gaps: number;
+  conflicts: number;
+  blockers: number;
+  open: number;
+  resolved: number;
+}
+
+export async function detectScope(projectId: string): Promise<ScopeFindingList> {
+  return request<ScopeFindingList>(`/projects/${projectId}/scope/detect`, {
+    method: "POST",
+  });
+}
+
+export function listScope(
+  projectId: string,
+  kind?: string,
+  status?: string,
+): Promise<ScopeFindingList> {
+  const params = new URLSearchParams();
+  if (kind) params.set("kind", kind);
+  if (status) params.set("status", status);
+  const qs = params.toString();
+  return request<ScopeFindingList>(
+    `/projects/${projectId}/scope${qs ? `?${qs}` : ""}`,
+  );
+}
+
+export function getScopeSummary(projectId: string): Promise<ScopeSummary> {
+  return request<ScopeSummary>(`/projects/${projectId}/scope/summary`);
+}
+
+export function resolveScopeFinding(
+  findingId: string,
+  status: "resolved" | "dismissed",
+  reason: string,
+): Promise<ScopeFinding> {
+  return request<ScopeFinding>(`/scope-findings/${findingId}/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ status, reason }),
+  });
 }

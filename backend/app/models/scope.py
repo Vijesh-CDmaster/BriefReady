@@ -16,6 +16,7 @@ from sqlalchemy import (
     Uuid,
     func,
 )
+from sqlalchemy import JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,7 +72,9 @@ class ScopeFinding(Base, TimestampMixin):
     char_end: Mapped[int | None] = mapped_column(nullable=True)
     #: Stable identity so re-running detection does not duplicate findings.
     fingerprint: Mapped[str] = mapped_column(String(80), nullable=False)
-    extra: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    extra: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")
     resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(

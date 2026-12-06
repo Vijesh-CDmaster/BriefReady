@@ -65,13 +65,21 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def classify_status(check: EvidenceCheck, *, is_explicit: bool) -> str:
+def classify_status(
+    check: EvidenceCheck, *, is_explicit: bool, quote: str = ""
+) -> str:
     """Map a verifier verdict to a requirement status.
 
     Only an exact, verified quotation may produce ``confirmed``. An
     interpretive (whitespace-only) match is visible but stays ``unclear``.
+    A verified quote that still contains vague terms is downgraded to
+    ``unclear`` so a vague commitment can never become confirmed.
     """
     if check.status == EvidenceStatus.VERIFIED.value:
+        from app.modules.analysis.rule_extractor import vague_terms_in
+
+        if vague_terms_in(quote):
+            return RequirementStatus.UNCLEAR.value
         return (
             RequirementStatus.CONFIRMED.value
             if is_explicit
@@ -81,12 +89,16 @@ def classify_status(check: EvidenceCheck, *, is_explicit: bool) -> str:
 
 
 def _candidates_from_ai(
-    source: ClientRequest, project: Project, settings: Settings
+    source: ClientRequest,
+    project: Project,
+    settings: Settings,
+    source_text: str | None = None,
 ) -> tuple[list[RequirementCandidate], str] | None:
     if not is_configured(settings):
         return None
+    text = source_text if source_text is not None else source.raw_content
     payloads, model = extract_with_ai(
-        source.raw_content, project_type=project.project_type, settings=settings
+        text, project_type=project.project_type, settings=settings
     )
     candidates = [
         RequirementCandidate(
@@ -130,8 +142,15 @@ def run_analysis(
     failure_message: str | None = None
 
     if use_ai and is_configured(settings):
+        from app.core.redaction import contains_pii, redact_pii
+
+        redacted = redact_pii(source.raw_content)
+        if redacted != source.raw_content:
+            source.pii_redacted = True
         try:
-            ai_result = _candidates_from_ai(source, project, settings)
+            ai_result = _candidates_from_ai(
+                source, project, settings, source_text=redacted
+            )
         except AiError as exc:
             failure_code = exc.code
             failure_message = exc.message[:300]
@@ -155,7 +174,9 @@ def run_analysis(
         seen.add(key)
 
         check = verify_quote(source.raw_content, candidate.quote)
-        target_status = classify_status(check, is_explicit=candidate.is_explicit)
+        target_status = classify_status(
+            check, is_explicit=candidate.is_explicit, quote=candidate.quote
+        )
 
         # Insert with a non-committing status first: the guard only accepts a
         # confirmed row once its verified evidence exists.
