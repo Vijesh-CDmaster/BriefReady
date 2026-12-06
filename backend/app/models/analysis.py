@@ -138,6 +138,8 @@ class Requirement(TimestampMixin, Base):
         ),
         Index("ix_requirements_project_id_status", "project_id", "status"),
         Index("ix_requirements_analysis_run_id", "analysis_run_id"),
+        Index("uq_requirements_converted_from_id", "converted_from_id", unique=True),
+        Index("ix_requirements_archived_at", "archived_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -170,6 +172,34 @@ class Requirement(TimestampMixin, Base):
         default=RequirementProvenance.RULE.value,
         server_default=RequirementProvenance.RULE.value,
     )
+    reviewed_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archived_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    converted_from_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("requirements.id", ondelete="SET NULL"), nullable=True
+    )
+
+    @property
+    def deleted_at(self) -> datetime | None:
+        """Compatibility alias for soft-archived requirements."""
+        return self.archived_at
+
+    @property
+    def is_archived(self) -> bool:
+        return self.archived_at is not None
 
     evidence = relationship(
         "RequirementEvidence",
@@ -270,6 +300,51 @@ class RequirementSource(Base):
     )
 
 
+class RequirementDecision(Base):
+    """Append-only record of a human review action on one requirement."""
+
+    __tablename__ = "requirement_decisions"
+    __table_args__ = (
+        Index(
+            "ix_requirement_decisions_requirement_id_created_at",
+            "requirement_id",
+            "created_at",
+        ),
+        Index("ix_requirement_decisions_project_id", "project_id"),
+        CheckConstraint(
+            "action IN ("
+            "'approve', 'reject', 'mark_unclear', 'mark_conflicting', "
+            "'accept_assumption', 'reject_assumption', "
+            "'reconsider_assumption', 'converted_to_confirmed', 'mark_missing'"
+            ")",
+            name="action",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    requirement_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("requirements.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    previous_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    new_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 def _pending_verified_evidence(
     session: Session, requirement: Requirement
 ) -> bool:
@@ -330,10 +405,34 @@ def _reject_unverified_confirmation(
         )
 
 
+@event.listens_for(RequirementDecision, "before_update")
+def _reject_requirement_decision_rewrite(
+    _mapper: object, _connection: object, _target: RequirementDecision
+) -> None:
+    raise RuntimeError("Requirement decisions are append-only and cannot be modified.")
+
+
+@event.listens_for(Session, "before_flush")
+def _reject_requirement_decision_delete(
+    session: Session, _ctx: object, _instances: object
+) -> None:
+    for obj in session.deleted:
+        if isinstance(obj, RequirementDecision):
+            raise RuntimeError("Requirement decisions cannot be deleted.")
+
+
+@event.listens_for(RequirementDecision, "before_delete")
+def _reject_requirement_decision_delete_orm(
+    _mapper: object, _connection: object, _target: RequirementDecision
+) -> None:
+    raise RuntimeError("Requirement decisions cannot be deleted.")
+
+
 __all__ = [
     "AnalysisRun",
     "COMMITTING_STATUSES",
     "Requirement",
+    "RequirementDecision",
     "RequirementEvidence",
     "RequirementSource",
     "UnverifiedRequirementError",

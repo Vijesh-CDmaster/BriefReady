@@ -52,6 +52,16 @@ class RequirementResponse(BaseModel):
     provenance: str
     created_at: datetime
     updated_at: datetime
+    reviewed_by_id: uuid.UUID | None = None
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+    archived_by_id: uuid.UUID | None = None
+    archived_at: datetime | None = None
+    deleted_at: datetime | None = None
+    is_archived: bool = False
+    version: int = 1
+    converted_from_id: uuid.UUID | None = None
     evidence: list[EvidenceResponse] = Field(default_factory=list)
 
 
@@ -106,6 +116,8 @@ class RequirementUpdateRequest(BaseModel):
     statement: str | None = Field(default=None, min_length=1, max_length=4000)
     category: RequirementCategory | None = None
     status: RequirementStatus | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    version: int | None = None
 
 
 class RequirementCreateRequest(BaseModel):
@@ -117,3 +129,69 @@ class RequirementCreateRequest(BaseModel):
     category: RequirementCategory
     status: RequirementStatus = RequirementStatus.UNCLEAR
     quote: str | None = None
+
+
+class RequirementReviewRequest(BaseModel):
+    """One human review action on a requirement."""
+
+    action: str
+    note: str | None = Field(default=None, max_length=2000)
+    version: int | None = None
+
+
+class RequirementConversionRequest(BaseModel):
+    """Convert an assumption into an evidence-backed confirmed requirement."""
+
+    source_id: uuid.UUID | None = None
+    quote: str | None = Field(default=None, max_length=4000)
+    statement: str | None = Field(default=None, min_length=1, max_length=4000)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ClarificationRequest(BaseModel):
+    """Request clarification for an assumption/requirement."""
+
+    question: str | None = Field(default=None, max_length=2000)
+    priority: str = "medium"
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class RequirementDecisionResponse(BaseModel):
+    """One append-only review decision."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    requirement_id: uuid.UUID
+    project_id: uuid.UUID | None = None
+    actor_user_id: uuid.UUID | None = None
+    actor: str | None = None
+    action: str
+    previous_status: str | None = None
+    new_status: str
+    note: str | None = None
+    created_at: datetime
+
+
+class ClarificationReplyRequest(BaseModel):
+    """Record a client reply against a clarification question."""
+
+    text: str = Field(min_length=20, max_length=10000)
+
+
+class ClarificationReplyResponse(BaseModel):
+    """A recorded client reply with provenance."""
+
+    question_id: uuid.UUID
+    source_id: uuid.UUID
+    reply_text: str
+    replied_at: datetime | None = None
+    replied_by: str | None = None
+
+
+class AttachReplyEvidenceRequest(BaseModel):
+    """Attach a verified quotation from a client reply to a requirement."""
+
+    quote: str = Field(min_length=1, max_length=4000)
+    source_id: uuid.UUID | None = None
+    note: str | None = Field(default=None, max_length=2000)

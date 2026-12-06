@@ -41,6 +41,91 @@ def _latest_brief(db: Session, project_id: uuid.UUID) -> Brief | None:
     ).first()
 
 
+def _related_brief_ids(db: Session, brief: Brief) -> set[uuid.UUID]:
+    """Return the set of brief ids related to the given brief (itself + ancestors + descendants)."""
+    result = {brief.id}
+    # ancestors
+    cur = brief
+    seen = set()
+    while cur is not None and cur.id not in seen:
+        seen.add(cur.id)
+        if cur.parent_brief_id is None:
+            break
+        parent = db.get(Brief, cur.parent_brief_id)
+        if parent is None:
+            break
+        result.add(parent.id)
+        cur = parent
+    # descendants (one level is enough for current model; walk all)
+    changed = True
+    while changed:
+        changed = False
+        for b in db.scalars(select(Brief).where(Brief.parent_brief_id.in_(result))).all():
+            if b.id not in result:
+                result.add(b.id)
+                changed = True
+    return result
+
+
+def _compare_snapshots(sl: dict[str, Any], sr: dict[str, Any]) -> dict[str, Any]:
+    fields = [
+        "overview",
+        "business_objective",
+        "target_users",
+        "confirmed_deliverables",
+        "functional_requirements",
+        "non_functional_requirements",
+        "technical_requirements",
+        "design_requirements",
+        "content_requirements",
+        "integrations",
+        "client_responsibilities",
+        "developer_responsibilities",
+        "deadlines",
+        "budget",
+        "constraints",
+        "exclusions",
+        "unclear",
+        "missing",
+        "conflicts",
+        "acceptance_criteria",
+        "definition_of_done",
+        "pending_approvals",
+        "deliverables_checklist",
+    ]
+    diff: dict[str, Any] = {}
+    for f in fields:
+        a = sl.get(f)
+        b = sr.get(f)
+        if isinstance(a, list) or isinstance(b, list):
+            sa_list = a or []
+            sb_list = b or []
+            if all(isinstance(x, str) for x in (sa_list + sb_list)):
+                set_a = set(sa_list)
+                set_b = set(sb_list)
+                diff[f] = {
+                    "type": "list",
+                    "added": sorted(set_b - set_a),
+                    "removed": sorted(set_a - set_b),
+                    "common": sorted(set_a & set_b),
+                }
+            else:
+                diff[f] = {"type": "list", "left": sa_list, "right": sb_list, "changed": sa_list != sb_list}
+        else:
+            diff[f] = {"type": "scalar", "left": a, "right": b, "changed": a != b}
+    return diff
+
+
+def _snapshot(brief: Brief) -> dict[str, Any]:
+    snap = {c.name: getattr(brief, c.name) for c in brief.__table__.columns}
+    for k, v in list(snap.items()):
+        if hasattr(v, "isoformat"):
+            snap[k] = v.isoformat()
+        elif not isinstance(v, (str, int, float, bool, list, dict, type(None))):
+            snap[k] = str(v)
+    return snap
+
+
 @router.post("/projects/{project_id}/briefs", status_code=201)
 def create_brief(
     project_id: uuid.UUID,
@@ -84,6 +169,22 @@ def get_brief(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str
 
         raise HTTPException(status_code=404, detail="Brief not found.")
     require_project_permission(db, brief.project_id, user, Permission.PROJECT_READ)
+    from app.models.analysis import Requirement
+
+    reqs = list(
+        db.scalars(
+            select(Requirement).where(Requirement.project_id == brief.project_id)
+        ).all()
+    )
+    stale = any(
+        (r.updated_at is not None and r.updated_at > brief.created_at)
+        or (r.created_at is not None and r.created_at > brief.created_at)
+        for r in reqs
+    )
+    changed_at = max(
+        (r.updated_at for r in reqs if r.updated_at and r.updated_at > brief.created_at),
+        default=None,
+    )
     return {
         "id": str(brief.id),
         "project_id": str(brief.project_id),
@@ -113,6 +214,10 @@ def get_brief(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str
         "deliverables_checklist": brief.deliverables_checklist or [],
         "readiness_score": brief.readiness_score,
         "status": brief.status,
+        "parent_brief_id": str(brief.parent_brief_id) if brief.parent_brief_id else None,
+        "stale": stale,
+        "is_stale": stale,
+        "requirements_changed_at": changed_at.isoformat() if changed_at else None,
     }
 
 
@@ -126,6 +231,13 @@ def update_brief(
 
         raise HTTPException(status_code=404, detail="Brief not found.")
     require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
+    if brief.status not in ("draft", "rejected"):
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=409,
+            detail="Approved or superseded briefs cannot be edited directly. Create a new draft.",
+        )
     allowed = {
         "title",
         "overview",
@@ -168,6 +280,34 @@ def update_brief(
     db.commit()
     db.refresh(brief)
     return {"id": str(brief.id)}
+
+
+@router.post("/briefs/{brief_id}/new-draft", status_code=201)
+def new_draft_from_brief(
+    brief_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> dict[str, Any]:
+    source = db.get(Brief, brief_id)
+    if source is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, source.project_id, user, Permission.PROJECT_UPDATE)
+    snap = _snapshot(source)
+    for k in ("id", "created_at", "updated_at", "status", "parent_brief_id", "created_by_id", "workspace_id", "project_id", "analysis_run_id"):
+        snap.pop(k, None)
+    new_brief = Brief(
+        workspace_id=source.workspace_id,
+        project_id=source.project_id,
+        analysis_run_id=source.analysis_run_id,
+        parent_brief_id=source.id,
+        created_by_id=user.id,
+        status="draft",
+        **{k: v for k, v in snap.items() if hasattr(Brief, k)},
+    )
+    db.add(new_brief)
+    db.commit()
+    db.refresh(new_brief)
+    return {"id": str(new_brief.id), "parent_brief_id": str(source.id)}
 
 
 @router.get("/briefs/{brief_id}/export")
@@ -299,21 +439,15 @@ def create_version(
         select(BriefVersion).where(BriefVersion.brief_id == brief_id).order_by(BriefVersion.version_number.desc()).limit(1)
     ).first()
     n = (last.version_number if last else 0) + 1
-    import dataclasses
-
-    snap = {c.name: getattr(brief, c.name) for c in brief.__table__.columns}
-    # make JSON-serializable
-    for k, v in list(snap.items()):
-        if hasattr(v, "isoformat"):
-            snap[k] = v.isoformat()
-        elif not isinstance(v, (str, int, float, bool, list, dict, type(None))):
-            snap[k] = str(v)
+    snap = _snapshot(brief)
     version = BriefVersion(
         brief_id=brief.id,
         version_number=n,
         snapshot=snap,
         created_by_id=user.id,
         reason=payload.get("reason"),
+        label=payload.get("label"),
+        status="draft",
     )
     db.add(version)
     db.commit()
@@ -332,7 +466,159 @@ def list_versions(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict
     vs = list(
         db.scalars(select(BriefVersion).where(BriefVersion.brief_id == brief_id).order_by(BriefVersion.version_number.desc())).all()
     )
-    return {"items": [{"id": str(v.id), "version_number": v.version_number, "created_at": v.created_at.isoformat(), "reason": v.reason} for v in vs]}
+    return {"items": [{"id": str(v.id), "version_number": v.version_number, "status": v.status, "label": v.label, "created_at": v.created_at.isoformat(), "reason": v.reason} for v in vs]}
+
+
+@router.get("/briefs/{brief_id}/versions/compare")
+def compare_versions(
+    brief_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    left: uuid.UUID = Query(...),
+    right: uuid.UUID = Query(...),
+) -> dict[str, Any]:
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_READ)
+    vl = db.get(BriefVersion, left)
+    vr = db.get(BriefVersion, right)
+    if vl is None or vl.brief_id != brief_id or vr is None or vr.brief_id != brief_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Version not found.")
+    sl = vl.snapshot or {}
+    sr = vr.snapshot or {}
+    diff = _compare_snapshots(sl, sr)
+    return {
+        "left": {"id": str(vl.id), "version_number": vl.version_number, "status": vl.status, "label": vl.label, "created_at": vl.created_at.isoformat()},
+        "right": {"id": str(vr.id), "version_number": vr.version_number, "status": vr.status, "label": vr.label, "created_at": vr.created_at.isoformat()},
+        "diff": diff,
+    }
+
+@router.get("/briefs/{brief_id}/versions/{version_id}")
+def get_version(brief_id: uuid.UUID, version_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_READ)
+    v = db.get(BriefVersion, version_id)
+    if v is None or v.brief_id != brief_id:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Version not found.")
+    return {
+        "id": str(v.id),
+        "brief_id": str(v.brief_id),
+        "version_number": v.version_number,
+        "status": v.status,
+        "label": v.label,
+        "reason": v.reason,
+        "created_at": v.created_at.isoformat(),
+        "created_by_id": str(v.created_by_id) if v.created_by_id else None,
+        "parent_version_id": str(v.parent_version_id) if v.parent_version_id else None,
+        "snapshot": v.snapshot or {},
+    }
+
+@router.get("/brief-compare-related")
+def compare_related_briefs(
+    db: DbSession,
+    user: CurrentUser,
+    left_brief: uuid.UUID = Query(...),
+    right_brief: uuid.UUID = Query(...),
+    left_version: uuid.UUID | None = Query(default=None),
+    right_version: uuid.UUID | None = Query(default=None),
+) -> dict[str, Any]:
+    lb = db.get(Brief, left_brief)
+    rb = db.get(Brief, right_brief)
+    if lb is None or rb is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, lb.project_id, user, Permission.PROJECT_READ)
+    require_project_permission(db, rb.project_id, user, Permission.PROJECT_READ)
+    if lb.id not in _related_brief_ids(db, rb) and rb.id not in _related_brief_ids(db, lb):
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=403, detail="Briefs are not related.")
+    # resolve versions
+    if left_version is None:
+        lv = db.scalars(
+            select(BriefVersion).where(BriefVersion.brief_id == lb.id).order_by(BriefVersion.version_number.desc()).limit(1)
+        ).first()
+    else:
+        lv = db.get(BriefVersion, left_version)
+        if lv is None or lv.brief_id != lb.id:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404, detail="Version not found.")
+    if right_version is None:
+        rv = db.scalars(
+            select(BriefVersion).where(BriefVersion.brief_id == rb.id).order_by(BriefVersion.version_number.desc()).limit(1)
+        ).first()
+    else:
+        rv = db.get(BriefVersion, right_version)
+        if rv is None or rv.brief_id != rb.id:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404, detail="Version not found.")
+    # fall back to current brief snapshot if no versions
+    sl = (lv.snapshot if lv else None) or _snapshot(lb)
+    sr = (rv.snapshot if rv else None) or _snapshot(rb)
+    diff = _compare_snapshots(sl, sr)
+    return {
+        "left": {"brief_id": str(lb.id), "version_id": str(lv.id) if lv else None, "version_number": lv.version_number if lv else None, "status": lb.status},
+        "right": {"brief_id": str(rb.id), "version_id": str(rv.id) if rv else None, "version_number": rv.version_number if rv else None, "status": rb.status},
+        "diff": diff,
+    }
+
+
+@router.get("/briefs/{brief_id}/decisions")
+def list_decisions(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_READ)
+    decisions = list(
+        db.scalars(
+            select(BriefDecision)
+            .where(BriefDecision.brief_id == brief_id)
+            .order_by(BriefDecision.created_at.desc())
+        ).all()
+    )
+    # actor lookup
+    actor_ids = {d.actor_user_id for d in decisions if d.actor_user_id}
+    actors = {}
+    if actor_ids:
+        for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all():
+            actors[u.id] = getattr(u, "email", None) or getattr(u, "display_name", None) or str(u.id)
+    return {
+        "items": [
+            {
+                "id": str(d.id),
+                "action": d.action,
+                "decision_type": d.action,
+                "actor_user_id": str(d.actor_user_id) if d.actor_user_id else None,
+                "actor": actors.get(d.actor_user_id) if d.actor_user_id else None,
+                "reason": d.reason,
+                "notes": d.reason,
+                "version_id": str(d.version_id) if d.version_id else None,
+                "version_number": d.version_number,
+                "from_status": d.from_status,
+                "to_status": d.to_status,
+                "entity_type": d.entity_type,
+                "entity_id": str(d.entity_id) if d.entity_id else None,
+                "created_at": d.created_at.isoformat(),
+            }
+            for d in decisions
+        ]
+    }
 
 
 @router.post("/briefs/{brief_id}/approve", status_code=200)
@@ -344,15 +630,56 @@ def approve_brief(brief_id: uuid.UUID, payload: dict[str, Any], db: DbSession, u
         raise HTTPException(status_code=404, detail="Brief not found.")
     require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
     action = payload.get("action", "approve")
-    brief.status = "approved" if action == "approve" else "rejected"
+    from_status = brief.status
+    notes = payload.get("reason") or payload.get("notes")
+    if action == "approve":
+        if brief.status == "approved":
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=409, detail="Brief is already approved.")
+        # create an approved version snapshot (new baseline)
+        last = db.scalars(
+            select(BriefVersion).where(BriefVersion.brief_id == brief_id).order_by(BriefVersion.version_number.desc()).limit(1)
+        ).first()
+        n = (last.version_number if last else 0) + 1
+        version = BriefVersion(
+            brief_id=brief.id,
+            version_number=n,
+            status="approved",
+            label="Approved baseline",
+            snapshot=_snapshot(brief),
+            created_by_id=user.id,
+            reason=notes,
+        )
+        db.add(version)
+        db.flush()
+        brief.status = "approved"
+        # supersede the parent approved brief if this is a new draft derived from one
+        if brief.parent_brief_id:
+            parent = db.get(Brief, brief.parent_brief_id)
+            if parent is not None and parent.status == "approved":
+                parent.status = "superseded"
+        to_status = "approved"
+        version_id = version.id
+        version_number = version.version_number
+    else:
+        brief.status = "rejected"
+        to_status = "rejected"
+        version_id = None
+        version_number = None
     decision = BriefDecision(
         brief_id=brief.id,
         actor_user_id=user.id,
         action=action,
         entity_type="brief",
         entity_id=brief.id,
-        reason=payload.get("reason"),
+        version_id=version_id,
+        version_number=version_number,
+        from_status=from_status,
+        to_status=to_status,
+        reason=notes,
     )
     db.add(decision)
     db.commit()
-    return {"status": brief.status}
+    db.refresh(brief)
+    return {"status": brief.status, "version_id": str(version_id) if version_id else None, "version_number": version_number}

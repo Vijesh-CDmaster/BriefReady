@@ -42,6 +42,15 @@ export interface Requirement {
   provenance: string;
   created_at: string;
   updated_at: string;
+  reviewed_by_id?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  converted_from_id?: string | null;
+  archived_by_id?: string | null;
+  archived_at?: string | null;
+  deleted_at?: string | null;
+  is_archived?: boolean;
   evidence: Evidence[];
 }
 
@@ -132,8 +141,28 @@ export function listAnalyses(projectId: string): Promise<AnalysisList> {
   return request<AnalysisList>(`/projects/${projectId}/analysis`);
 }
 
-export function getAnalysis(analysisId: string): Promise<AnalysisRun> {
-  return request<AnalysisRun>(`/analysis/${analysisId}`);
+export function getAnalysis(
+  analysisId: string,
+  includeArchived: boolean = false,
+): Promise<AnalysisRun> {
+  const qs = includeArchived ? "?include_archived=true" : "";
+  return request<AnalysisRun>(`/analysis/${analysisId}${qs}`);
+}
+
+export function getRequirement(requirementId: string): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}`);
+}
+
+export function archiveRequirement(requirementId: string): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/archive`, {
+    method: "POST",
+  });
+}
+
+export function restoreRequirement(requirementId: string): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/restore`, {
+    method: "POST",
+  });
 }
 
 export function runAnalysis(
@@ -160,6 +189,66 @@ export function updateRequirement(
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+export interface RequirementDecision {
+  id: string;
+  requirement_id: string;
+  action: string;
+  previous_status: string;
+  new_status: string;
+  note: string | null;
+  actor: string | null;
+  created_at: string;
+}
+
+export async function reviewRequirement(
+  requirementId: string,
+  action: string,
+  note?: string | null,
+): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/review`, {
+    method: "POST",
+    body: JSON.stringify({ action, note: note ?? null }),
+  });
+}
+
+export function listRequirementDecisions(
+  requirementId: string,
+): Promise<RequirementDecision[]> {
+  return request<RequirementDecision[]>(`/requirements/${requirementId}/decisions`);
+}
+
+export async function convertRequirement(
+  requirementId: string,
+  payload: { source_id?: string | null; quote?: string | null; statement?: string | null; note?: string | null },
+): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/convert`, {
+    method: "POST",
+    body: JSON.stringify({
+      source_id: payload.source_id ?? null,
+      quote: payload.quote ?? null,
+      statement: payload.statement ?? null,
+      note: payload.note ?? null,
+    }),
+  });
+}
+
+export async function requestClarification(
+  requirementId: string,
+  payload: { question?: string | null; priority?: string; note?: string | null },
+): Promise<{ id: string; question: string; status: string }> {
+  return request<{ id: string; question: string; status: string }>(
+    `/requirements/${requirementId}/clarify`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        question: payload.question ?? null,
+        priority: payload.priority ?? "medium",
+        note: payload.note ?? null,
+      }),
+    },
+  );
 }
 
 export function createRequirement(
@@ -216,6 +305,10 @@ export interface Brief {
   deliverables_checklist: { title: string; done: boolean }[];
   readiness_score: number | null;
   status: string;
+  parent_brief_id: string | null;
+  stale?: boolean;
+  is_stale?: boolean;
+  requirements_changed_at?: string | null;
 }
 
 export interface ClarificationQuestion {
@@ -281,12 +374,32 @@ export function createBriefVersion(briefId: string, reason?: string): Promise<{ 
   });
 }
 
-export function listBriefVersions(briefId: string): Promise<{ items: { id: string; version_number: number; created_at: string; reason: string | null }[] }> {
+export function listBriefVersions(briefId: string): Promise<{ items: { id: string; version_number: number; status: string; label: string | null; created_at: string; reason: string | null }[] }> {
   return request(`/briefs/${briefId}/versions`);
 }
 
-export function approveBrief(briefId: string, action: "approve" | "reject", reason?: string): Promise<{ status: string }> {
-  return request<{ status: string }>(`/briefs/${briefId}/approve`, {
+export function getBriefVersion(briefId: string, versionId: string): Promise<{ id: string; version_number: number; status: string; label: string | null; reason: string | null; created_at: string; snapshot: Record<string, unknown> }> {
+  return request(`/briefs/${briefId}/versions/${versionId}`);
+}
+
+export function compareBriefVersions(briefId: string, left: string, right: string): Promise<{ left: { id: string; version_number: number; status: string; label: string | null; created_at: string }; right: { id: string; version_number: number; status: string; label: string | null; created_at: string }; diff: Record<string, { type: string; [k: string]: unknown }> }> {
+  return request(`/briefs/${briefId}/versions/compare?left=${left}&right=${right}`);
+}
+
+export function compareRelatedBriefs(leftBriefId: string, rightBriefId: string): Promise<{ left: { brief_id: string; version_id: string | null; version_number: number | null; status: string }; right: { brief_id: string; version_id: string | null; version_number: number | null; status: string }; diff: Record<string, { type: string; [k: string]: unknown }> }> {
+  return request(`/brief-compare-related?left_brief=${leftBriefId}&right_brief=${rightBriefId}`);
+}
+
+export function createDraftFromBrief(briefId: string): Promise<{ id: string; parent_brief_id: string }> {
+  return request<{ id: string; parent_brief_id: string }>(`/briefs/${briefId}/new-draft`, { method: "POST" });
+}
+
+export function listBriefDecisions(briefId: string): Promise<{ items: { id: string; action: string; decision_type: string; actor: string | null; reason: string | null; notes: string | null; version_id: string | null; version_number: number | null; from_status: string | null; to_status: string | null; created_at: string }[] }> {
+  return request(`/briefs/${briefId}/decisions`);
+}
+
+export function approveBrief(briefId: string, action: "approve" | "reject", reason?: string): Promise<{ status: string; version_id: string | null; version_number: number | null }> {
+  return request<{ status: string; version_id: string | null; version_number: number | null }>(`/briefs/${briefId}/approve`, {
     method: "POST",
     body: JSON.stringify({ action, reason: reason ?? null }),
   });

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.deps import (
     AppSettings,
@@ -17,24 +18,34 @@ from app.core.errors import AppError, ErrorCode
 from app.models.analysis import AnalysisRun, Requirement
 from app.models.client_request import ClientRequest
 from app.modules.analysis.service import (
+    archive_requirement,
+    convert_assumption_to_confirmed,
     create_requirement,
     get_requirement,
     get_run,
+    request_clarification,
     requirement_evidence,
     requirements_for_run,
+    restore_requirement,
+    review_requirement,
     run_analysis,
     update_requirement,
     verify_requirement,
 )
 from app.modules.workspaces.permissions import Permission
+from app.models import RequirementDecision, User
 from app.schemas.analysis import (
     AnalysisListResponse,
     AnalysisRequest,
     AnalysisResponse,
     AnalysisRunSummary,
     EvidenceResponse,
+    ClarificationRequest,
+    RequirementConversionRequest,
     RequirementCreateRequest,
+    RequirementDecisionResponse,
     RequirementResponse,
+    RequirementReviewRequest,
     RequirementUpdateRequest,
 )
 
@@ -47,14 +58,22 @@ def _to_requirement(db: DbSession, requirement: Requirement) -> RequirementRespo
     payload.evidence = (
         [EvidenceResponse.model_validate(evidence)] if evidence is not None else []
     )
+    if requirement.reviewed_by_id is not None:
+        reviewer = db.get(User, requirement.reviewed_by_id)
+        if reviewer is not None:
+            payload.reviewed_by = getattr(reviewer, "display_name", None) or getattr(
+                reviewer, "email", None
+            )
     return payload
 
 
-def _to_analysis(db: DbSession, run: AnalysisRun) -> AnalysisResponse:
+def _to_analysis(
+    db: DbSession, run: AnalysisRun, *, include_archived: bool = False
+) -> AnalysisResponse:
     payload = AnalysisResponse.model_validate(run)
     payload.requirements = [
         _to_requirement(db, requirement)
-        for requirement in requirements_for_run(db, run)
+        for requirement in requirements_for_run(db, run, include_archived=include_archived)
     ]
     return payload
 
@@ -125,12 +144,31 @@ def list_analysis(
     summary="Read one analysis run with its requirements",
 )
 def read_analysis(
-    analysis_id: uuid.UUID, db: DbSession, user: CurrentUser
+    analysis_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    include_archived: bool = Query(default=False),
 ) -> AnalysisResponse:
     """Return a run the user may read, with requirements and evidence."""
     run = get_run(db, analysis_id)
     require_project_permission(db, run.project_id, user, Permission.PROJECT_READ)
-    return _to_analysis(db, run)
+    return _to_analysis(db, run, include_archived=include_archived)
+
+
+@router.get(
+    "/requirements/{requirement_id}",
+    response_model=RequirementResponse,
+    summary="Read one requirement",
+)
+def get_requirement_endpoint(
+    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> RequirementResponse:
+    """Return a single requirement the user may read."""
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_READ
+    )
+    return _to_requirement(db, requirement)
 
 
 @router.post(
@@ -174,6 +212,7 @@ def update_requirement_endpoint(
         statement=payload.statement,
         category=payload.category.value if payload.category else None,
         status=payload.status.value if payload.status else None,
+        note=payload.note,
     )
     db.commit()
     return _to_requirement(db, requirement)
@@ -208,6 +247,204 @@ def create_requirement_endpoint(
     )
     db.commit()
     return _to_requirement(db, requirement)
+
+
+@router.post(
+    "/requirements/{requirement_id}/review",
+    response_model=RequirementResponse,
+    summary="Review a requirement",
+)
+def review_requirement_endpoint(
+    requirement_id: uuid.UUID,
+    payload: RequirementReviewRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> RequirementResponse:
+    """Apply one human review action and record its decision."""
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    review_requirement(
+        db,
+        requirement=requirement,
+        user=user,
+        action=payload.action,
+        note=payload.note,
+    )
+    db.commit()
+    return _to_requirement(db, requirement)
+
+
+@router.get(
+    "/requirements/{requirement_id}/decisions",
+    response_model=list[RequirementDecisionResponse],
+    summary="List requirement review decisions",
+)
+def list_requirement_decisions(
+    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> list[RequirementDecisionResponse]:
+    """Return the chronological review history for one requirement."""
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_READ
+    )
+    decisions = list(
+        db.scalars(
+            select(RequirementDecision)
+            .where(RequirementDecision.requirement_id == requirement.id)
+            .order_by(RequirementDecision.created_at.asc(), RequirementDecision.id.asc())
+        ).all()
+    )
+    actor_ids = {d.actor_user_id for d in decisions if d.actor_user_id}
+    actors: dict[uuid.UUID, str] = {}
+    if actor_ids:
+        for u in db.scalars(select(User).where(User.id.in_(actor_ids))).all():
+            actors[u.id] = getattr(u, "display_name", None) or getattr(u, "email", None) or str(u.id)
+    result: list[RequirementDecisionResponse] = []
+    for decision in decisions:
+        payload = RequirementDecisionResponse.model_validate(decision)
+        payload.actor = actors.get(decision.actor_user_id) if decision.actor_user_id else None
+        result.append(payload)
+    return result
+
+
+@router.post(
+    "/requirements/{requirement_id}/convert",
+    response_model=RequirementResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Convert an assumption to a confirmed requirement",
+)
+def convert_requirement_endpoint(
+    requirement_id: uuid.UUID,
+    payload: RequirementConversionRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> RequirementResponse:
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    if payload.source_id is not None:
+        source = db.get(ClientRequest, payload.source_id)
+    elif requirement.evidence:
+        source = db.get(ClientRequest, requirement.evidence[0].source_request_id)
+    else:
+        source = db.scalars(
+            select(ClientRequest)
+            .where(ClientRequest.project_id == requirement.project_id)
+            .order_by(ClientRequest.created_at.desc())
+        ).first()
+    if source is None or source.project_id != requirement.project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found")
+    try:
+        converted = convert_assumption_to_confirmed(
+            db,
+            requirement=requirement,
+            user=user,
+            source=source,
+            quote=payload.quote,
+            statement=payload.statement,
+            note=payload.note,
+        )
+        db.commit()
+    except AppError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This assumption has already been converted.",
+        )
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(converted)
+    return _to_requirement(db, converted)
+
+
+@router.post(
+    "/requirements/{requirement_id}/clarify",
+    status_code=status.HTTP_201_CREATED,
+    summary="Request clarification for a requirement",
+)
+def clarify_requirement_endpoint(
+    requirement_id: uuid.UUID,
+    payload: ClarificationRequest,
+    db: DbSession,
+    user: CurrentUser,
+) -> dict:
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    try:
+        question = request_clarification(
+            db,
+            requirement=requirement,
+            user=user,
+            question=payload.question,
+            priority=payload.priority,
+            note=payload.note,
+        )
+        db.commit()
+    except AppError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception:
+        db.rollback()
+        raise
+    return {"id": str(question.id), "question": question.question, "status": question.status}
+
+
+
+@router.post(
+    "/requirements/{requirement_id}/archive",
+    response_model=RequirementResponse,
+    summary="Archive a requirement",
+)
+def archive_requirement_endpoint(
+    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> RequirementResponse:
+    """Soft-archive a requirement without deleting evidence or history."""
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    archive_requirement(db, requirement=requirement, user=user)
+    db.commit()
+    return _to_requirement(db, requirement)
+
+
+@router.post(
+    "/requirements/{requirement_id}/restore",
+    response_model=RequirementResponse,
+    summary="Restore an archived requirement",
+)
+def restore_requirement_endpoint(
+    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> RequirementResponse:
+    """Restore a soft-archived requirement."""
+    requirement = get_requirement(db, requirement_id)
+    require_project_permission(
+        db, requirement.project_id, user, Permission.PROJECT_UPDATE
+    )
+    restore_requirement(db, requirement=requirement, user=user)
+    db.commit()
+    return _to_requirement(db, requirement)
+
+
+# Compatibility alias for clients that use the source-style "unarchive" name.
+@router.post(
+    "/requirements/{requirement_id}/unarchive",
+    response_model=RequirementResponse,
+    summary="Restore an archived requirement",
+)
+def unarchive_requirement_endpoint(
+    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> RequirementResponse:
+    return restore_requirement_endpoint(requirement_id, db, user)
 
 
 __all__ = ["router"]

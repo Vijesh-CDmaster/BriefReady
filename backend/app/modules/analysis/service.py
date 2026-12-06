@@ -16,10 +16,12 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError, ErrorCode
+from app.models import RequirementDecision
 from app.models.analysis import (
     COMMITTING_STATUSES,
     AnalysisRun,
@@ -27,6 +29,7 @@ from app.models.analysis import (
     RequirementEvidence,
     RequirementSource,
 )
+from app.models.brief import ClarificationQuestion
 from app.models.client_request import ClientRequest
 from app.models.enums import (
     AnalysisEngine,
@@ -270,15 +273,15 @@ def requirement_evidence(db: Session, requirement: Requirement) -> RequirementEv
     )
 
 
-def requirements_for_run(db: Session, run: AnalysisRun) -> list[Requirement]:
+def requirements_for_run(
+    db: Session, run: AnalysisRun, *, include_archived: bool = False
+) -> list[Requirement]:
     """Return the requirements of one run, newest first."""
-    return list(
-        db.scalars(
-            select(Requirement)
-            .where(Requirement.analysis_run_id == run.id)
-            .order_by(Requirement.created_at, Requirement.id)
-        ).all()
-    )
+    statement = select(Requirement).where(Requirement.analysis_run_id == run.id)
+    if not include_archived:
+        statement = statement.where(Requirement.archived_at.is_(None))
+    statement = statement.order_by(Requirement.created_at, Requirement.id)
+    return list(db.scalars(statement).all())
 
 
 def verify_requirement(db: Session, requirement: Requirement) -> RequirementEvidence | None:
@@ -338,8 +341,22 @@ def update_requirement(
     statement: str | None = None,
     category: str | None = None,
     status: str | None = None,
+    note: str | None = None,
+    expected_version: int | None = None,
 ) -> Requirement:
     """Apply a human edit and audit it. Humans can confirm only with evidence."""
+    if requirement.archived_at is not None:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Archived requirements cannot be edited until restored.",
+            409,
+        )
+    if expected_version is not None and expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
     old_value: dict[str, object] = {}
     new_value: dict[str, object] = {}
 
@@ -374,8 +391,14 @@ def update_requirement(
         requirement.status = status
         new_value["status"] = status
 
+    if note is not None and note != requirement.review_note:
+        old_value["review_note"] = requirement.review_note
+        requirement.review_note = note
+        new_value["review_note"] = note
+
     if new_value:
         requirement.provenance = RequirementProvenance.HUMAN.value
+        requirement.version = (requirement.version or 1) + 1
         record_event(
             db,
             workspace_id=requirement.workspace_id,
@@ -390,6 +413,258 @@ def update_requirement(
         )
         db.flush()
     return requirement
+
+
+def _has_verified_evidence(db: Session, requirement: Requirement) -> bool:
+    evidence = requirement_evidence(db, requirement)
+    return evidence is not None and evidence.verification_status == EvidenceStatus.VERIFIED.value
+
+
+def review_requirement(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+    action: str,
+    note: str | None = None,
+    expected_version: int | None = None,
+) -> Requirement:
+    """Apply one human review action and record an append-only decision."""
+    if requirement.archived_at is not None:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Archived requirements cannot be reviewed until restored.",
+            409,
+        )
+    if expected_version is not None and expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
+    from app.modules.analysis.transitions import validate_review_transition
+
+    if action not in {
+        "approve",
+        "reject",
+        "mark_unclear",
+        "mark_conflicting",
+        "mark_missing",
+        "accept_assumption",
+        "reject_assumption",
+        "reconsider_assumption",
+    }:
+        raise AppError(ErrorCode.INVALID_INPUT, "Unknown review action.", 422)
+
+    old_status = requirement.status
+    new_status = validate_review_transition(
+        requirement, action, has_verified_evidence=_has_verified_evidence(db, requirement)
+    )
+
+    requirement.status = new_status
+    requirement.provenance = RequirementProvenance.HUMAN.value
+    requirement.reviewed_by_id = user.id
+    requirement.reviewed_at = _now()
+    requirement.review_note = note
+    requirement.version = (requirement.version or 1) + 1
+    db.flush()
+
+    db.add(
+        RequirementDecision(
+            requirement_id=requirement.id,
+            workspace_id=requirement.workspace_id,
+            project_id=requirement.project_id,
+            actor_user_id=user.id,
+            action=action,
+            previous_status=old_status,
+            new_status=new_status,
+            note=note,
+            created_at=_now(),
+        )
+    )
+
+    record_event(
+        db,
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        action="reviewed",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        actor_user_id=user.id,
+        old_value={"status": old_status},
+        new_value={"status": new_status, "review_action": action, "note": note},
+        reason=note or "Human review",
+    )
+    db.flush()
+    return requirement
+
+
+def convert_assumption_to_confirmed(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+    source: ClientRequest,
+    quote: str | None,
+    statement: str | None = None,
+    note: str | None = None,
+) -> Requirement:
+    """Create an evidence-backed confirmed requirement from an assumption.
+
+    The original assumption and its decision history are preserved; a new
+    requirement is created instead of overwriting the assumption.
+    """
+    if requirement.status != RequirementStatus.ASSUMPTION.value:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Only an assumption can be converted to a confirmed requirement.",
+            409,
+        )
+
+    existing_conversion = db.scalar(
+        select(Requirement).where(Requirement.converted_from_id == requirement.id).limit(1)
+    )
+    if existing_conversion is not None:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "This assumption has already been converted.",
+            409,
+        )
+    if source.project_id != requirement.project_id:
+        raise AppError(ErrorCode.SOURCE_NOT_FOUND, "Source not found.", 404)
+    if source.workspace_id != requirement.workspace_id:
+        raise AppError(ErrorCode.SOURCE_NOT_FOUND, "Source not found.", 404)
+
+    if not quote or not quote.strip():
+        raise AppError(
+            ErrorCode.UNVERIFIED_REQUIREMENT,
+            "Verified evidence is required to convert an assumption.",
+            409,
+        )
+    check = verify_quote(source.raw_content, quote)
+    if check.status != EvidenceStatus.VERIFIED.value:
+        raise AppError(
+            ErrorCode.UNVERIFIED_REQUIREMENT,
+            "The quotation could not be verified against the source.",
+            409,
+        )
+
+    # Create with a non-committing status first, then attach verified evidence.
+    new_requirement = Requirement(
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        analysis_run_id=requirement.analysis_run_id,
+        category=requirement.category,
+        statement=(statement.strip() if statement else requirement.statement)[:4000],
+        status=RequirementStatus.SUGGESTED.value,
+        is_explicit=True,
+        confidence=requirement.confidence,
+        provenance=RequirementProvenance.HUMAN.value,
+        converted_from_id=requirement.id,
+    )
+    db.add(new_requirement)
+    db.flush()
+
+    db.add(
+        RequirementEvidence(
+            requirement_id=new_requirement.id,
+            workspace_id=requirement.workspace_id,
+            source_request_id=source.id,
+            quote=quote,
+            char_start=check.char_start,
+            char_end=check.char_end,
+            verification_status=check.status,
+            match_kind=check.match_kind,
+            source_sha256=source.content_sha256,
+            verified_at=_now(),
+        )
+    )
+    db.flush()
+    new_requirement.status = RequirementStatus.CONFIRMED.value
+    db.flush()
+
+    db.add(
+        RequirementSource(
+            requirement_id=new_requirement.id,
+            workspace_id=requirement.workspace_id,
+            source_request_id=source.id,
+            relation="original",
+        )
+    )
+
+    # Preserve the original assumption and record the conversion decision.
+    requirement.version = (requirement.version or 1) + 1
+    db.add(
+        RequirementDecision(
+            requirement_id=requirement.id,
+            workspace_id=requirement.workspace_id,
+            project_id=requirement.project_id,
+            actor_user_id=user.id,
+            action="converted_to_confirmed",
+            previous_status=requirement.status,
+            new_status=requirement.status,
+            note=note,
+            created_at=_now(),
+        )
+    )
+
+    record_event(
+        db,
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        action="converted",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        actor_user_id=user.id,
+        old_value={"status": requirement.status},
+        new_value={
+            "converted_requirement_id": str(new_requirement.id),
+            "evidence_source_id": str(source.id),
+            "note": note,
+        },
+        reason=note or "Assumption converted to confirmed requirement",
+    )
+    db.flush()
+    return new_requirement
+
+
+def request_clarification(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+    question: str | None = None,
+    priority: str = "medium",
+    note: str | None = None,
+) -> ClarificationQuestion:
+    """Create a clarification question linked to a requirement/assumption."""
+    if priority not in {"blocker", "high", "medium", "low"}:
+        priority = "medium"
+    cq = ClarificationQuestion(
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        analysis_run_id=requirement.analysis_run_id,
+        requirement_id=requirement.id,
+        question=(question.strip() if question else f"Please clarify: {requirement.statement}")[:2000],
+        priority=priority,
+        answer_options=["Yes", "No", "Partially", "Not applicable"],
+        status="open",
+    )
+    db.add(cq)
+    db.flush()
+    record_event(
+        db,
+        workspace_id=requirement.workspace_id,
+        project_id=requirement.project_id,
+        action="clarification_requested",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        actor_user_id=user.id,
+        new_value={"clarification_question_id": str(cq.id), "note": note},
+        reason=note or "Clarification requested for assumption",
+    )
+    db.flush()
+    return cq
 
 
 def get_run(db: Session, run_id: uuid.UUID) -> AnalysisRun:
@@ -504,15 +779,74 @@ def create_requirement(
     return requirement
 
 
+def archive_requirement(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+) -> Requirement:
+    """Soft-archive a requirement while preserving evidence and history."""
+    if requirement.archived_at is None:
+        requirement.archived_at = _now()
+        requirement.archived_by_id = user.id
+        requirement.version = (requirement.version or 1) + 1
+        record_event(
+            db,
+            workspace_id=requirement.workspace_id,
+            project_id=requirement.project_id,
+            action="archived",
+            entity_type="requirement",
+            entity_id=requirement.id,
+            actor_user_id=user.id,
+            old_value={"archived": False},
+            new_value={"archived": True},
+            reason="Requirement archived",
+        )
+        db.flush()
+    return requirement
+
+
+def restore_requirement(
+    db: Session,
+    *,
+    requirement: Requirement,
+    user: User,
+) -> Requirement:
+    """Restore a soft-archived requirement."""
+    if requirement.archived_at is not None:
+        requirement.archived_at = None
+        requirement.archived_by_id = None
+        requirement.version = (requirement.version or 1) + 1
+        record_event(
+            db,
+            workspace_id=requirement.workspace_id,
+            project_id=requirement.project_id,
+            action="restored",
+            entity_type="requirement",
+            entity_id=requirement.id,
+            actor_user_id=user.id,
+            old_value={"archived": True},
+            new_value={"archived": False},
+            reason="Requirement restored",
+        )
+        db.flush()
+    return requirement
+
+
 __all__ = [
     "AI_FALLBACK_NOTICE",
     "HUMAN_EDITABLE_STATUSES",
     "classify_status",
+    "archive_requirement",
+    "convert_assumption_to_confirmed",
     "create_requirement",
     "get_requirement",
     "get_run",
     "requirement_evidence",
     "requirements_for_run",
+    "request_clarification",
+    "restore_requirement",
+    "review_requirement",
     "run_analysis",
     "update_requirement",
     "verify_requirement",

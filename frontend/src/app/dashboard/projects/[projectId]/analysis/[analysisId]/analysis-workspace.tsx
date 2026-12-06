@@ -25,20 +25,27 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  archiveRequirement,
+  convertRequirement,
   createRequirement,
   detectScope,
   getAnalysis,
+  listRequirementDecisions,
   listScope,
   listSources,
   reviewScopeFinding,
   resolveScopeFinding,
   updateScopeFindingImportance,
+  requestClarification,
+  reviewRequirement,
   reverifyRequirement,
+  restoreRequirement,
   sourceIdOf,
   updateRequirement,
   type AnalysisRun,
   type ProjectSource,
   type Requirement,
+  type RequirementDecision,
   type RequirementStatus,
   type ScopeFinding,
 } from "@/lib/analysis";
@@ -59,10 +66,13 @@ const STATUS_LABELS: Record<string, string> = {
 
 /** Statuses a human may set by hand; confirmation always needs evidence. */
 const HUMAN_STATUSES: RequirementStatus[] = [
+  "confirmed",
   "unclear",
+  "suggested",
   "assumption",
-  "to_be_confirmed",
+  "conflicting",
   "rejected",
+  "to_be_confirmed",
 ];
 
 function EvidenceMark({
@@ -120,6 +130,16 @@ export default function AnalysisWorkspace({
   const [changingImportanceId, setChangingImportanceId] = useState<string | null>(null);
   const [conflictStatusFilter, setConflictStatusFilter] = useState<string>("all");
   const [conflictCategoryFilter, setConflictCategoryFilter] = useState<string>("all");
+  const [decisions, setDecisions] = useState<RequirementDecision[]>([]);
+  const [reviewNote, setReviewNote] = useState<string>("");
+  const [convertQuote, setConvertQuote] = useState<string>("");
+  const [convertNote, setConvertNote] = useState<string>("");
+  const [convertSourceId, setConvertSourceId] = useState<string>("");
+  const [converting, setConverting] = useState<boolean>(false);
+  const [clarifyQuestion, setClarifyQuestion] = useState<string>("");
+  const [clarifyPriority, setClarifyPriority] = useState<string>("medium");
+  const [clarifying, setClarifying] = useState<boolean>(false);
+  const [showArchived, setShowArchived] = useState<boolean>(false);
 
   const missingFindings = useMemo(
     () =>
@@ -181,8 +201,8 @@ export default function AnalysisWorkspace({
   const reqRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [connectorPath, setConnectorPath] = useState<string | null>(null);
 
-  const fetchRun = useCallback(async () => {
-    const loaded = await getAnalysis(analysisId);
+  const fetchRun = useCallback(async (includeArchived: boolean = showArchived) => {
+    const loaded = await getAnalysis(analysisId, includeArchived);
     let sources: ProjectSource[] = [];
     try {
       sources = await listSources(projectId);
@@ -190,7 +210,7 @@ export default function AnalysisWorkspace({
       sources = [];
     }
     return { loaded, sources };
-  }, [analysisId, projectId]);
+  }, [analysisId, projectId, showArchived]);
 
   useEffect(() => {
     let cancelled = false;
@@ -300,6 +320,24 @@ export default function AnalysisWorkspace({
     };
   }, [selectedId, visible, source]);
 
+  useEffect(() => {
+    if (!selectedId) {
+      setDecisions([]);
+      return;
+    }
+    let cancelled = false;
+    listRequirementDecisions(selectedId)
+      .then((items) => {
+        if (!cancelled) setDecisions(items);
+      })
+      .catch(() => {
+        if (!cancelled) setDecisions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
   const select = (id: string) => {
     setSelectedId(id);
     setVerifyMoment(null);
@@ -331,6 +369,119 @@ export default function AnalysisWorkspace({
       toast.error(msg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const doReview = async (action: string) => {
+    if (!selected) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await reviewRequirement(selected.id, action, reviewNote.trim() || null);
+      replaceRequirement(updated);
+      setReviewNote("");
+      toast.success(`Review: ${action}.`);
+      const items = await listRequirementDecisions(selected.id);
+      setDecisions(items);
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not review";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doConvert = async () => {
+    if (!selected) return;
+    setConverting(true);
+    setError(null);
+    try {
+      const updated = await convertRequirement(selected.id, {
+        source_id: convertSourceId || null,
+        quote: convertQuote.trim() || null,
+        note: convertNote.trim() || null,
+      });
+      setRun((current) =>
+        current ? { ...current, requirements: [...current.requirements, updated] } : current,
+      );
+      setConvertQuote("");
+      setConvertNote("");
+      toast.success("Converted to confirmed requirement.");
+      const items = await listRequirementDecisions(selected.id);
+      setDecisions(items);
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not convert";
+      setError(msg);
+      toast.error(msg);
+      // Reconcile stale state after a failed conversion attempt.
+      try {
+        const { loaded, sources } = await fetchRun();
+        setRun(loaded);
+        const wanted = sourceIdOf(loaded);
+        setSource(
+          sources.find((item) => item.id === wanted) ?? sources[0] ?? null,
+        );
+      } catch {
+        /* keep the existing error message */
+      }
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const doArchive = async () => {
+    if (!selected) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await archiveRequirement(selected.id);
+      replaceRequirement(updated);
+      toast.success("Requirement archived.");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not archive";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doRestore = async () => {
+    if (!selected) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await restoreRequirement(selected.id);
+      replaceRequirement(updated);
+      toast.success("Requirement restored.");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not restore";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const doClarify = async () => {
+    if (!selected) return;
+    setClarifying(true);
+    setError(null);
+    try {
+      await requestClarification(selected.id, {
+        question: clarifyQuestion.trim() || null,
+        priority: clarifyPriority,
+        note: reviewNote.trim() || null,
+      });
+      setClarifyQuestion("");
+      toast.success("Clarification requested.");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : "Could not request clarification";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setClarifying(false);
     }
   };
 
@@ -611,6 +762,14 @@ export default function AnalysisWorkspace({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">Requirements</CardTitle>
           <Badge variant="secondary">{visible.length} shown</Badge>
+          <Button
+            type="button"
+            size="xs"
+            variant={showArchived ? "default" : "outline"}
+            onClick={() => setShowArchived((v) => !v)}
+          >
+            {showArchived ? "Hide archived" : "Show archived"}
+          </Button>
         </div>
 
         <div className="relative">
@@ -690,6 +849,11 @@ export default function AnalysisWorkspace({
                       <Badge variant="outline" className="text-[11px] uppercase">
                         {item.category}
                       </Badge>
+                      {item.is_archived ? (
+                        <Badge variant="secondary" className="text-[10px]">
+                          archived
+                        </Badge>
+                      ) : null}
                       {primary ? (
                         <span className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground">
                           {primary.verification_status === "verified" ? (
@@ -806,6 +970,15 @@ export default function AnalysisWorkspace({
                   stand in for a client quotation.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {selected.is_archived ? (
+                    <Button type="button" size="xs" variant="outline" onClick={() => void doRestore()} disabled={saving}>
+                      Restore
+                    </Button>
+                  ) : (
+                    <Button type="button" size="xs" variant="outline" onClick={() => void doArchive()} disabled={saving}>
+                      Archive
+                    </Button>
+                  )}
                   {HUMAN_STATUSES.map((status) => (
                     <Button
                       key={status}
@@ -819,6 +992,116 @@ export default function AnalysisWorkspace({
                     </Button>
                   ))}
                 </div>
+              </div>
+
+              <div className="space-y-2 border-t border-border pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">Assumption review</h3>
+                  <Badge variant="outline" className="text-[11px]">
+                    {selected.provenance === "human" ? "Human" : "AI"} provenance
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Acceptance is not proof the client requested it. Conversion
+                  requires verified evidence.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doReview("approve")} disabled={saving}>
+                    Approve
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doReview("accept_assumption")} disabled={saving}>
+                    Accept assumption
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doReview("reject_assumption")} disabled={saving}>
+                    Reject assumption
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doReview("reconsider_assumption")} disabled={saving}>
+                    Reconsider
+                  </Button>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doReview("mark_missing")} disabled={saving}>
+                    Mark missing
+                  </Button>
+                </div>
+                <div className="space-y-1.5 pt-2">
+                  <Label htmlFor="review-note">Review note</Label>
+                  <Textarea
+                    id="review-note"
+                    value={reviewNote}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    rows={2}
+                  />
+                </div>
+                <div className="space-y-1.5 pt-2">
+                  <Label htmlFor="clarify-q">Clarification question</Label>
+                  <Input
+                    id="clarify-q"
+                    value={clarifyQuestion}
+                    onChange={(e) => setClarifyQuestion(e.target.value)}
+                    placeholder="Optional custom question"
+                  />
+                  <select
+                    value={clarifyPriority}
+                    onChange={(e) => setClarifyPriority(e.target.value)}
+                    className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void doClarify()} disabled={clarifying}>
+                    Request clarification
+                  </Button>
+                </div>
+                <div className="space-y-1.5 border-t border-border pt-3">
+                  <h4 className="text-xs font-semibold">Convert to confirmed (requires verified evidence)</h4>
+                  <Textarea
+                    value={convertQuote}
+                    onChange={(e) => setConvertQuote(e.target.value)}
+                    rows={2}
+                    placeholder="Verified quotation from source"
+                  />
+                  <select
+                    value={convertSourceId}
+                    onChange={(e) => setConvertSourceId(e.target.value)}
+                    className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="">Latest/selected source</option>
+                    {source ? <option value={source.id}>{source.id.slice(0, 8)}</option> : null}
+                  </select>
+                  <Textarea
+                    value={convertNote}
+                    onChange={(e) => setConvertNote(e.target.value)}
+                    rows={2}
+                    placeholder="Note (optional)"
+                  />
+                  <Button type="button" size="sm" onClick={() => void doConvert()} disabled={converting}>
+                    {converting ? "Converting…" : "Convert to confirmed"}
+                  </Button>
+                  {!convertQuote.trim() ? (
+                    <p className="text-xs text-muted-foreground">
+                      Conversion is unavailable until a verified quotation is provided.
+                    </p>
+                  ) : null}
+                </div>
+                {decisions.length > 0 ? (
+                  <div className="border-t border-border pt-3">
+                    <h4 className="text-xs font-semibold">Decision history</h4>
+                    <ul className="space-y-1 text-xs text-muted-foreground">
+                      {decisions.map((d) => (
+                        <li key={d.id}>
+                          {d.action}: {d.previous_status} → {d.new_status} ({d.created_at})
+                          {d.note ? ` — ${d.note}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {selected.reviewed_at ? (
+                  <p className="text-xs text-muted-foreground">
+                    Reviewed by {selected.reviewed_by ?? selected.reviewed_by_id ?? "unknown"} at {selected.reviewed_at}
+                    {selected.review_note ? ` — ${selected.review_note}` : ""}
+                  </p>
+                ) : null}
               </div>
 
               <div className="space-y-2 border-t border-border pt-4">

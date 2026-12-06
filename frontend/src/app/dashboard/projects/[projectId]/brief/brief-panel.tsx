@@ -9,11 +9,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import {
   approveBrief,
+  compareBriefVersions,
+  compareRelatedBriefs,
   createBrief,
   createBriefVersion,
+  createDraftFromBrief,
   exportBriefUrl,
   generateQuestions,
   getBrief,
+  getBriefVersion,
+  listBriefDecisions,
   listBriefs,
   listBriefVersions,
   listQuestions,
@@ -33,7 +38,13 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
-  const [versions, setVersions] = useState<{ id: string; version_number: number; created_at: string; reason: string | null }[]>([]);
+  const [versions, setVersions] = useState<{ id: string; version_number: number; status: string; label: string | null; created_at: string; reason: string | null }[]>([]);
+  const [decisions, setDecisions] = useState<{ id: string; action: string; actor: string | null; reason: string | null; version_number: number | null; from_status: string | null; to_status: string | null; created_at: string }[]>([]);
+  const [selectedVersions, setSelectedVersions] = useState<string[]>([]);
+  const [compareResult, setCompareResult] = useState<any>(null);
+  const [comparing, setComparing] = useState(false);
+  const [relatedCompareResult, setRelatedCompareResult] = useState<any>(null);
+  const [comparingRelated, setComparingRelated] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [draft, setDraft] = useState<Brief | null>(null);
   const [saving, setSaving] = useState(false);
@@ -52,6 +63,12 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
         setQuestions(qs.items);
         const vs = await listBriefVersions(id);
         setVersions(vs.items);
+        try {
+          const ds = await listBriefDecisions(id);
+          setDecisions(ds.items);
+        } catch {
+          setDecisions([]);
+        }
       } else {
         setBrief(null);
         setBriefId(null);
@@ -113,11 +130,26 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
     }
   };
 
-  const startEdit = () => {
-    if (brief) {
-      setDraft({ ...brief });
-      setEditMode(true);
+  const startEdit = async () => {
+    if (!brief) return;
+    if (brief.status === "approved" || brief.status === "superseded") {
+      try {
+        const { id } = await createDraftFromBrief(brief.id);
+        const b = await getBrief(id);
+        setBriefId(id);
+        setBrief(b);
+        const vs = await listBriefVersions(id);
+        setVersions(vs.items);
+        setDraft({ ...b });
+        setEditMode(true);
+        toast.success("New draft created from approved brief");
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "Could not create draft");
+      }
+      return;
     }
+    setDraft({ ...brief });
+    setEditMode(true);
   };
 
   const cancelEdit = () => {
@@ -156,6 +188,14 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
       const { status } = await approveBrief(briefId, action);
       toast.success(`Brief ${status}`);
       await loadLatest();
+      if (briefId) {
+        try {
+          const ds = await listBriefDecisions(briefId);
+          setDecisions(ds.items);
+        } catch {
+          /* ignore */
+        }
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not update status");
     }
@@ -170,6 +210,38 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
       setVersions(vs.items);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not save version");
+    }
+  };
+
+  const toggleVersionSelect = (id: string) => {
+    setSelectedVersions((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length >= 2 ? [prev[1], id] : [...prev, id],
+    );
+  };
+
+  const handleCompare = async () => {
+    if (!briefId || selectedVersions.length !== 2) return;
+    setComparing(true);
+    try {
+      const res = await compareBriefVersions(briefId, selectedVersions[0], selectedVersions[1]);
+      setCompareResult(res);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not compare");
+    } finally {
+      setComparing(false);
+    }
+  };
+
+  const handleCompareParent = async () => {
+    if (!brief?.parent_brief_id) return;
+    setComparingRelated(true);
+    try {
+      const res = await compareRelatedBriefs(brief.parent_brief_id, brief.id);
+      setRelatedCompareResult(res);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not compare");
+    } finally {
+      setComparingRelated(false);
     }
   };
 
@@ -246,8 +318,24 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
         <CardHeader className="flex flex-row items-center justify-between gap-2">
           <CardTitle>{brief.title}</CardTitle>
           <div className="flex flex-wrap gap-2">
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
-              {brief.status}
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                brief.status === "approved"
+                  ? "bg-green-100 text-green-800"
+                  : brief.status === "superseded"
+                    ? "bg-gray-200 text-gray-700"
+                    : brief.status === "rejected"
+                      ? "bg-red-100 text-red-800"
+                      : "bg-yellow-100 text-yellow-800"
+              }`}
+            >
+              {brief.status === "approved"
+                ? "Approved"
+                : brief.status === "superseded"
+                  ? "Superseded"
+                  : brief.status === "rejected"
+                    ? "Rejected"
+                    : "Draft"}
             </span>
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
               Readiness {brief.readiness_score ?? 0}/100
@@ -255,6 +343,14 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {brief.stale || brief.is_stale ? (
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Source requirements changed after this brief was created
+              {brief.requirements_changed_at
+                ? ` (${new Date(brief.requirements_changed_at).toLocaleString()})`
+                : ""}. This brief may be stale; create a new draft to incorporate the latest requirements.
+            </div>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             {!editMode ? (
               <Button variant="outline" size="sm" onClick={startEdit}>
@@ -375,6 +471,7 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
                     <input
                       type="checkbox"
                       checked={d.done}
+                      disabled={brief.status !== "draft" && brief.status !== "rejected"}
                       onChange={(e) => {
                         const next = [...brief.deliverables_checklist];
                         next[i] = { ...d, done: e.target.checked };
@@ -407,6 +504,16 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
             <Button variant="outline" size="sm" onClick={() => void handleVersion()}>
               Save version
             </Button>
+            {brief.status === "approved" ? (
+              <Button variant="outline" size="sm" onClick={() => void startEdit()}>
+                New draft from approved
+              </Button>
+            ) : null}
+            {brief.parent_brief_id ? (
+              <Button variant="outline" size="sm" onClick={() => void handleCompareParent()} disabled={comparingRelated}>
+                {comparingRelated ? "Comparing…" : "Compare with parent approved"}
+              </Button>
+            ) : null}
             <Button size="sm" onClick={() => void handleApprove("approve")}>
               Approve
             </Button>
@@ -506,15 +613,153 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
         <CardHeader>
           <CardTitle>Versions</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-2">
           {versions.length === 0 ? (
             <p className="text-sm text-muted-foreground">No saved versions.</p>
           ) : (
-            <ul className="space-y-1 text-sm">
-              {versions.map((v) => (
-                <li key={v.id}>
-                  v{v.version_number} — {new Date(v.created_at).toLocaleString()}
-                  {v.reason ? ` (${v.reason})` : ""}
+            <>
+              <ul className="space-y-1 text-sm">
+                {versions.map((v) => (
+                  <li key={v.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedVersions.includes(v.id)}
+                      onChange={() => toggleVersionSelect(v.id)}
+                    />
+                    <span>
+                      v{v.version_number} — {v.status}
+                      {v.label ? ` (${v.label})` : ""}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(v.created_at).toLocaleString()}
+                      {v.reason ? ` — ${v.reason}` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex gap-2 pt-1">
+                <Button size="sm" variant="outline" onClick={() => void handleCompare()} disabled={comparing || selectedVersions.length !== 2}>
+                  {comparing ? "Comparing…" : "Compare selected"}
+                </Button>
+                {selectedVersions.length > 0 ? (
+                  <span className="text-xs text-muted-foreground self-center">
+                    {selectedVersions.length}/2 selected
+                  </span>
+                ) : null}
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {compareResult ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Version comparison: v{compareResult.left.version_number} vs v{compareResult.right.version_number}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            {Object.entries(compareResult.diff as Record<string, any>).map(([field, info]) => {
+              if (!info.changed && (!info.added || info.added.length === 0) && (!info.removed || info.removed.length === 0)) return null;
+              return (
+                <div key={field} className="rounded border p-2">
+                  <div className="font-semibold">{field}</div>
+                  {info.type === "scalar" ? (
+                    <div className="space-y-1">
+                      <div className="text-red-700">- {String(info.left ?? "(empty)")}</div>
+                      <div className="text-green-700">+ {String(info.right ?? "(empty)")}</div>
+                    </div>
+                  ) : info.added || info.removed ? (
+                    <div className="space-y-1">
+                      {info.removed?.map((x: string, i: number) => (
+                        <div key={`r${i}`} className="text-red-700">- {x}</div>
+                      ))}
+                      {info.added?.map((x: string, i: number) => (
+                        <div key={`a${i}`} className="text-green-700">+ {x}</div>
+                      ))}
+                      {info.common?.length ? (
+                        <div className="text-muted-foreground">unchanged: {info.common.length}</div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="text-muted-foreground">changed</div>
+                  )}
+                </div>
+              );
+            })}
+            <Button variant="outline" size="sm" onClick={() => setCompareResult(null)}>
+              Close comparison
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {relatedCompareResult ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Cross-brief comparison: parent vs draft
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            {Object.entries(relatedCompareResult.diff as Record<string, any>).map(([field, info]) => {
+              if (!info.changed && (!info.added || info.added.length === 0) && (!info.removed || info.removed.length === 0)) return null;
+              return (
+                <div key={field} className="rounded border p-2">
+                  <div className="font-semibold">{field}</div>
+                  {info.type === "scalar" ? (
+                    <div className="space-y-1">
+                      <div className="text-red-700">- {String(info.left ?? "(empty)")}</div>
+                      <div className="text-green-700">+ {String(info.right ?? "(empty)")}</div>
+                    </div>
+                  ) : info.added || info.removed ? (
+                    <div className="space-y-1">
+                      {info.removed?.map((x: string, i: number) => (
+                        <div key={`r${i}`} className="text-red-700">- {x}</div>
+                      ))}
+                      {info.added?.map((x: string, i: number) => (
+                        <div key={`a${i}`} className="text-green-700">+ {x}</div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-muted-foreground">changed</div>
+                  )}
+                </div>
+              );
+            })}
+            <Button variant="outline" size="sm" onClick={() => setRelatedCompareResult(null)}>
+              Close comparison
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Decision history</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {decisions.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No decisions recorded.</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {decisions.map((d) => (
+                <li key={d.id} className="rounded border p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{d.action}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(d.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {d.actor ? `by ${d.actor}` : ""}
+                    {d.version_number ? ` · v${d.version_number}` : ""}
+                    {d.from_status || d.to_status
+                      ? ` · ${d.from_status ?? "?"} → ${d.to_status ?? "?"}`
+                      : ""}
+                  </div>
+                  {d.reason ? <div className="mt-1 text-xs">{d.reason}</div> : null}
                 </li>
               ))}
             </ul>
