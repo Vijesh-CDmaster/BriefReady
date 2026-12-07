@@ -32,6 +32,7 @@ class SourceResponse(BaseModel):
     label: str | None
     raw_content: str
     content_sha256: str
+    source_metadata: dict | None = None
     pii_redacted: bool
     received_at: datetime
     created_at: datetime

@@ -23,6 +23,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    JSON,
     String,
     Text,
     Uuid,
@@ -45,6 +46,7 @@ IMMUTABLE_EVIDENCE_FIELDS: tuple[str, ...] = (
     "raw_content",
     "content_sha256",
     "received_at",
+    "source_metadata",
 )
 
 #: Tenancy fields that must never change after insertion.
@@ -98,6 +100,7 @@ class ClientRequest(Base):
         server_default=SourceType.ORIGINAL_REQUEST.value,
     )
     label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    source_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     pii_redacted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
