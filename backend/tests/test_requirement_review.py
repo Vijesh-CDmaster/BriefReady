@@ -67,12 +67,12 @@ def test_approve_with_verified_evidence(api_client: TestClient, db: Session) -> 
     # move to suggested to exercise approval transition
     api_client.patch(
         f"/api/v1/requirements/{rid}",
-        json={"status": "suggested"},
+        json={"status": "suggested", "version": 1},
         headers=headers,
     )
     r = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "approve", "note": "looks good"},
+        json={"action": "approve", "note": "looks good", "version": 2},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -97,7 +97,7 @@ def test_reject_requirement(api_client: TestClient) -> None:
     # unclear manual creation has no evidence; make a non-evidence requirement via manual unclear
     r = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "reject", "note": "no"},
+        json={"action": "reject", "note": "no", "version": 1},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -116,7 +116,7 @@ def test_approve_without_evidence_returns_409(api_client: TestClient) -> None:
     rid = r.json()["id"]
     r2 = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "approve"},
+        json={"action": "approve", "version": 1},
         headers=headers,
     )
     assert r2.status_code == 409, r2.text
@@ -125,10 +125,10 @@ def test_approve_without_evidence_returns_409(api_client: TestClient) -> None:
 def test_approve_conflicting_returns_409(api_client: TestClient) -> None:
     payload, ws, project_id, source_id, headers = _setup(api_client)
     rid = _create_verified_requirement(api_client, project_id, source_id, headers, "confirmed")
-    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "conflicting"}, headers=headers)
+    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "conflicting", "version": 1}, headers=headers)
     r = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "approve"},
+        json={"action": "approve", "version": 2},
         headers=headers,
     )
     assert r.status_code == 409, r.text
@@ -147,7 +147,7 @@ def test_accept_assumption(api_client: TestClient) -> None:
     rid = r.json()["id"]
     r2 = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "accept_assumption"},
+        json={"action": "accept_assumption", "version": 1},
         headers=headers,
     )
     assert r2.status_code == 200, r2.text
@@ -165,7 +165,7 @@ def test_reject_assumption(api_client: TestClient) -> None:
     rid = r.json()["id"]
     r2 = api_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "reject_assumption"},
+        json={"action": "reject_assumption", "version": 1},
         headers=headers,
     )
     assert r2.status_code == 200, r2.text
@@ -175,9 +175,9 @@ def test_reject_assumption(api_client: TestClient) -> None:
 def test_chronological_history_and_earlier_remain(api_client: TestClient) -> None:
     payload, ws, project_id, source_id, headers = _setup(api_client)
     rid = _create_verified_requirement(api_client, project_id, source_id, headers, "confirmed")
-    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "suggested"}, headers=headers)
-    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_unclear"}, headers=headers)
-    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_conflicting"}, headers=headers)
+    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "suggested", "version": 1}, headers=headers)
+    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_unclear", "version": 2}, headers=headers)
+    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_conflicting", "version": 3}, headers=headers)
     decisions = api_client.get(f"/api/v1/requirements/{rid}/decisions", headers=headers)
     assert decisions.status_code == 200
     items = decisions.json()
@@ -195,7 +195,7 @@ def test_repeated_transition_returns_409(api_client: TestClient) -> None:
         headers=headers,
     )
     rid = r.json()["id"]
-    r2 = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_unclear"}, headers=headers)
+    r2 = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "mark_unclear", "version": 1}, headers=headers)
     assert r2.status_code == 409, r2.text
 
 
@@ -207,7 +207,7 @@ def test_workspace_authorization(api_client: TestClient) -> None:
     other_headers = {CSRF_HEADER_NAME: other["csrf_token"]}
     r = other_client.post(
         f"/api/v1/requirements/{rid}/review",
-        json={"action": "reject"},
+        json={"action": "reject", "version": 1},
         headers=other_headers,
     )
     assert r.status_code in {403, 404}, r.text
@@ -226,7 +226,7 @@ def test_rollback_on_failure(api_client: TestClient, db: Session) -> None:
     # count decisions before
     from sqlalchemy import func
     cnt_before = db.scalar(select(func.count()).select_from(RequirementDecision).where(RequirementDecision.requirement_id == uuid.UUID(rid)))
-    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "approve"}, headers=headers)
+    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "approve", "version": 1}, headers=headers)
     db.expire_all()
     cnt_after = db.scalar(select(func.count()).select_from(RequirementDecision).where(RequirementDecision.requirement_id == uuid.UUID(rid)))
     assert cnt_before == cnt_after == 0

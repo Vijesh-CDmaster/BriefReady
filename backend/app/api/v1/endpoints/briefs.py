@@ -403,14 +403,26 @@ def reply_to_question(
 ) -> dict[str, Any]:
     from app.schemas.analysis import ClarificationReplyRequest, ClarificationReplyResponse
 
-    q = db.get(ClarificationQuestion, question_id)
+    q = db.scalar(
+        select(ClarificationQuestion)
+        .where(ClarificationQuestion.id == question_id)
+        .with_for_update()
+    )
     if q is None:
         from fastapi import HTTPException
 
         raise HTTPException(status_code=404, detail="Question not found.")
     require_project_permission(db, q.project_id, user, Permission.PROJECT_UPDATE)
-    source = record_clarification_reply(db, question=q, user=user, text=payload.text)
-    db.commit()
+    try:
+        source = record_clarification_reply(db, question=q, user=user, text=payload.text)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        from app.core.errors import AppError
+        if isinstance(exc, AppError):
+            from fastapi import HTTPException
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        raise
     return {
         "question_id": str(q.id),
         "source_id": str(source.id),

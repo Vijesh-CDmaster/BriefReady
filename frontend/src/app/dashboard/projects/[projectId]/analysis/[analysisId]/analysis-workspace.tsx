@@ -49,8 +49,12 @@ import {
   type RequirementStatus,
   type ScopeFinding,
 } from "@/lib/analysis";
+import { ApiError } from "@/lib/api";
 import { MICRO_TRANSITION } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+
+const isStaleVersion = (cause: unknown) =>
+  cause instanceof ApiError && cause.status === 409;
 
 const STATUS_LABELS: Record<string, string> = {
   confirmed: "Confirmed",
@@ -212,6 +216,15 @@ export default function AnalysisWorkspace({
     return { loaded, sources };
   }, [analysisId, projectId, showArchived]);
 
+  const refreshAfterConflict = useCallback(async () => {
+    try {
+      const { loaded } = await fetchRun();
+      setRun(loaded);
+    } catch {
+      /* keep the existing error message */
+    }
+  }, [fetchRun]);
+
   useEffect(() => {
     let cancelled = false;
 
@@ -321,10 +334,7 @@ export default function AnalysisWorkspace({
   }, [selectedId, visible, source]);
 
   useEffect(() => {
-    if (!selectedId) {
-      setDecisions([]);
-      return;
-    }
+    if (!selectedId) return;
     let cancelled = false;
     listRequirementDecisions(selectedId)
       .then((items) => {
@@ -361,12 +371,13 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      replaceRequirement(await updateRequirement(selected.id, { status }));
+      replaceRequirement(await updateRequirement(selected.id, { status, version: selected.version }));
       toast.success(`Marked as ${STATUS_LABELS[status] ?? status}.`);
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : "Could not update status";
       setError(msg);
       toast.error(msg);
+      if (isStaleVersion(cause)) await refreshAfterConflict();
     } finally {
       setSaving(false);
     }
@@ -377,7 +388,7 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      const updated = await reviewRequirement(selected.id, action, reviewNote.trim() || null);
+      const updated = await reviewRequirement(selected.id, action, reviewNote.trim() || null, selected.version);
       replaceRequirement(updated);
       setReviewNote("");
       toast.success(`Review: ${action}.`);
@@ -387,6 +398,7 @@ export default function AnalysisWorkspace({
       const msg = cause instanceof Error ? cause.message : "Could not review";
       setError(msg);
       toast.error(msg);
+      if (isStaleVersion(cause)) await refreshAfterConflict();
     } finally {
       setSaving(false);
     }
@@ -397,14 +409,17 @@ export default function AnalysisWorkspace({
     setConverting(true);
     setError(null);
     try {
-      const updated = await convertRequirement(selected.id, {
+      await convertRequirement(selected.id, {
         source_id: convertSourceId || null,
         quote: convertQuote.trim() || null,
         note: convertNote.trim() || null,
+        version: selected.version,
       });
-      setRun((current) =>
-        current ? { ...current, requirements: [...current.requirements, updated] } : current,
-      );
+      // Conversion increments the original assumption's version, but the
+      // response describes the new requirement. Reload so the next action on
+      // the assumption does not send a stale version.
+      const { loaded } = await fetchRun();
+      setRun(loaded);
       setConvertQuote("");
       setConvertNote("");
       toast.success("Converted to confirmed requirement.");
@@ -435,13 +450,14 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      const updated = await archiveRequirement(selected.id);
+      const updated = await archiveRequirement(selected.id, selected.version);
       replaceRequirement(updated);
       toast.success("Requirement archived.");
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : "Could not archive";
       setError(msg);
       toast.error(msg);
+      try { const { loaded } = await fetchRun(); setRun(loaded); } catch { /* ignore */ }
     } finally {
       setSaving(false);
     }
@@ -452,13 +468,14 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      const updated = await restoreRequirement(selected.id);
+      const updated = await restoreRequirement(selected.id, selected.version);
       replaceRequirement(updated);
       toast.success("Requirement restored.");
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : "Could not restore";
       setError(msg);
       toast.error(msg);
+      try { const { loaded } = await fetchRun(); setRun(loaded); } catch { /* ignore */ }
     } finally {
       setSaving(false);
     }
@@ -492,7 +509,7 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      replaceRequirement(await updateRequirement(selected.id, { statement: trimmed }));
+      replaceRequirement(await updateRequirement(selected.id, { statement: trimmed, version: selected.version }));
       setDraft(null);
       toast.success("Requirement statement saved.");
     } catch (cause) {
@@ -509,7 +526,7 @@ export default function AnalysisWorkspace({
     setSaving(true);
     setError(null);
     try {
-      const updated = await reverifyRequirement(selected.id);
+      const updated = await reverifyRequirement(selected.id, selected.version);
       replaceRequirement(updated);
       const verified = updated.evidence?.[0]?.verification_status === "verified";
       setVerifyMoment(verified ? "verified" : "failed");
@@ -523,6 +540,7 @@ export default function AnalysisWorkspace({
       setError(msg);
       setVerifyMoment("failed");
       toast.error(msg);
+      if (isStaleVersion(cause)) await refreshAfterConflict();
     } finally {
       setSaving(false);
     }

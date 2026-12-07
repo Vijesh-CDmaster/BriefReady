@@ -136,9 +136,11 @@ def test_reverify_keeps_verified_evidence(api_client: TestClient) -> None:
     fixture = _project_with_source(api_client)
     payload = _analyse(api_client, fixture)
     requirement_id = payload["requirements"][0]["id"]
+    requirement_version = payload["requirements"][0]["version"]
 
     verified = api_client.post(
-        f"/api/v1/requirements/{requirement_id}/verify", headers=fixture.headers()
+        f"/api/v1/requirements/{requirement_id}/verify?version={requirement_version}",
+        headers=fixture.headers(),
     )
     assert verified.status_code == 200, verified.text
     body = verified.json()

@@ -67,8 +67,8 @@ def test_accept_assumption(api_client: TestClient) -> None:
     payload, ws, project_id, source_id, headers = _setup(api_client)
     rid = _create_assumption(api_client, project_id, source_id, headers)
     # accept_assumption requires current not already assumption; move to suggested first
-    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "suggested"}, headers=headers)
-    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "accept_assumption"}, headers=headers)
+    api_client.patch(f"/api/v1/requirements/{rid}", json={"status": "suggested", "version": 1}, headers=headers)
+    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "accept_assumption", "version": 2}, headers=headers)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "assumption"
 
@@ -76,7 +76,7 @@ def test_accept_assumption(api_client: TestClient) -> None:
 def test_reject_assumption(api_client: TestClient) -> None:
     payload, ws, project_id, source_id, headers = _setup(api_client)
     rid = _create_assumption(api_client, project_id, source_id, headers)
-    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reject_assumption"}, headers=headers)
+    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reject_assumption", "version": 1}, headers=headers)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "rejected"
 
@@ -84,8 +84,8 @@ def test_reject_assumption(api_client: TestClient) -> None:
 def test_reconsider_rejected_assumption(api_client: TestClient) -> None:
     payload, ws, project_id, source_id, headers = _setup(api_client)
     rid = _create_assumption(api_client, project_id, source_id, headers)
-    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reject_assumption"}, headers=headers)
-    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reconsider_assumption"}, headers=headers)
+    api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reject_assumption", "version": 1}, headers=headers)
+    r = api_client.post(f"/api/v1/requirements/{rid}/review", json={"action": "reconsider_assumption", "version": 2}, headers=headers)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "assumption"
 
@@ -95,7 +95,7 @@ def test_conversion_without_evidence_returns_409(api_client: TestClient) -> None
     rid = _create_assumption(api_client, project_id, source_id, headers)
     r = api_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={},
+        json={"version": 1},
         headers=headers,
     )
     assert r.status_code == 409, r.text
@@ -106,7 +106,7 @@ def test_conversion_invalid_quote_returns_409(api_client: TestClient) -> None:
     rid = _create_assumption(api_client, project_id, source_id, headers)
     r = api_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={"quote": "this quote does not exist", "source_id": source_id},
+        json={"quote": "this quote does not exist", "source_id": source_id, "version": 1},
         headers=headers,
     )
     assert r.status_code == 409, r.text
@@ -120,7 +120,7 @@ def test_conversion_with_verified_evidence(api_client: TestClient, db: Session) 
     cnt_before = db.scalar(select(func.count()).select_from(RequirementDecision).where(RequirementDecision.requirement_id == uuid.UUID(rid)))
     r = api_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={"quote": "online payment", "source_id": source_id, "note": "supported"},
+        json={"quote": "online payment", "source_id": source_id, "note": "supported", "version": 1},
         headers=headers,
     )
     assert r.status_code == 201, r.text
@@ -147,7 +147,7 @@ def test_conversion_actor_timestamp_evidence(api_client: TestClient) -> None:
     rid = _create_assumption(api_client, project_id, source_id, headers)
     r = api_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={"quote": "online payment", "source_id": source_id},
+        json={"quote": "online payment", "source_id": source_id, "version": 1},
         headers=headers,
     )
     assert r.status_code == 201, r.text
@@ -184,7 +184,7 @@ def test_unauthorized_conversion(api_client: TestClient) -> None:
     other_headers = {CSRF_HEADER_NAME: other["csrf_token"]}
     r = other_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={"quote": "online payment", "source_id": source_id},
+        json={"quote": "online payment", "source_id": source_id, "version": 1},
         headers=other_headers,
     )
     assert r.status_code in {403, 404}, r.text
@@ -201,7 +201,7 @@ def test_conversion_non_assumption_returns_409(api_client: TestClient) -> None:
     rid = r.json()["id"]
     r2 = api_client.post(
         f"/api/v1/requirements/{rid}/convert",
-        json={"quote": "online payment", "source_id": source_id},
+        json={"quote": "online payment", "source_id": source_id, "version": 1},
         headers=headers,
     )
     assert r2.status_code == 409, r2.text

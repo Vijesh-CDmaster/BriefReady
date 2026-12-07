@@ -2,6 +2,8 @@
 // client stays untouched; it reuses the same cookie-based session and the
 // double-submit CSRF header the backend requires for mutations.
 
+import { ApiError } from "./api";
+
 export type EvidenceStatus = "verified" | "unverified" | "rejected" | "interpretive";
 export type MatchKind = "exact" | "normalized" | "none";
 
@@ -51,7 +53,7 @@ export interface Requirement {
   archived_at?: string | null;
   deleted_at?: string | null;
   is_archived?: boolean;
-  version?: number;
+  version: number;
   evidence: Evidence[];
 }
 
@@ -99,13 +101,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let code = "INVALID_INPUT";
+    let fields: string[] = [];
     try {
       const body = await response.json();
       if (typeof body?.detail === "string") message = body.detail;
+      if (typeof body?.code === "string") code = body.code;
+      if (Array.isArray(body?.fields)) fields = body.fields;
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(message);
+    throw new ApiError(response.status, code, message, fields);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -154,14 +160,14 @@ export function getRequirement(requirementId: string): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}`);
 }
 
-export function archiveRequirement(requirementId: string): Promise<Requirement> {
-  return request<Requirement>(`/requirements/${requirementId}/archive`, {
+export function archiveRequirement(requirementId: string, version: number): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/archive?version=${version}`, {
     method: "POST",
   });
 }
 
-export function restoreRequirement(requirementId: string): Promise<Requirement> {
-  return request<Requirement>(`/requirements/${requirementId}/restore`, {
+export function restoreRequirement(requirementId: string, version: number): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/restore?version=${version}`, {
     method: "POST",
   });
 }
@@ -176,15 +182,15 @@ export function runAnalysis(
   });
 }
 
-export function reverifyRequirement(requirementId: string): Promise<Requirement> {
-  return request<Requirement>(`/requirements/${requirementId}/verify`, {
+export function reverifyRequirement(requirementId: string, version: number): Promise<Requirement> {
+  return request<Requirement>(`/requirements/${requirementId}/verify?version=${version}`, {
     method: "POST",
   });
 }
 
 export function updateRequirement(
   requirementId: string,
-  patch: { statement?: string; category?: string; status?: RequirementStatus; version?: number },
+  patch: { statement?: string; category?: string; status?: RequirementStatus; version: number },
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}`, {
     method: "PATCH",
@@ -195,12 +201,12 @@ export function updateRequirement(
 export function reviewRequirement(
   requirementId: string,
   action: string,
-  note?: string | null,
-  version?: number,
+  note: string | null,
+  version: number,
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}/review`, {
     method: "POST",
-    body: JSON.stringify({ action, note: note ?? null, version: version ?? null }),
+    body: JSON.stringify({ action, note, version }),
   });
 }
 
@@ -224,7 +230,7 @@ export function listRequirementDecisions(
 
 export async function convertRequirement(
   requirementId: string,
-  payload: { source_id?: string | null; quote?: string | null; statement?: string | null; note?: string | null },
+  payload: { source_id?: string | null; quote?: string | null; statement?: string | null; note?: string | null; version: number },
 ): Promise<Requirement> {
   return request<Requirement>(`/requirements/${requirementId}/convert`, {
     method: "POST",
@@ -233,6 +239,7 @@ export async function convertRequirement(
       quote: payload.quote ?? null,
       statement: payload.statement ?? null,
       note: payload.note ?? null,
+      version: payload.version,
     }),
   });
 }

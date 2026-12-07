@@ -285,31 +285,50 @@ def requirements_for_run(
     return list(db.scalars(statement).all())
 
 
-def verify_requirement(db: Session, requirement: Requirement) -> RequirementEvidence | None:
+def verify_requirement(
+    db: Session,
+    requirement: Requirement,
+    *,
+    expected_version: int,
+) -> RequirementEvidence | None:
     """Re-check a stored quotation against the preserved source text.
 
     A quote that no longer resolves is marked ``rejected`` and the requirement
     loses any committing status. The verified span itself is never rewritten:
     the database trigger refuses that, so history stays intact.
+
+    Version policy: a successful verification that changes persisted
+    requirement state increments the version once; a no-op does not.
     """
+    if expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
     evidence = requirement_evidence(db, requirement)
     if evidence is None:
         if requirement.status in COMMITTING_STATUSES:
             requirement.status = RequirementStatus.UNCLEAR.value
+            requirement.version = (requirement.version or 1) + 1
             db.flush()
         return None
 
     source = db.get(ClientRequest, evidence.source_request_id)
     if source is None:
         evidence.verification_status = EvidenceStatus.REJECTED.value
-        requirement.status = RequirementStatus.UNCLEAR.value
+        if requirement.status != RequirementStatus.UNCLEAR.value:
+            requirement.status = RequirementStatus.UNCLEAR.value
+            requirement.version = (requirement.version or 1) + 1
         db.flush()
         return evidence
 
     if source.content_sha256 != evidence.source_sha256:
         # The source hash changed: nothing verified against it can be trusted.
         evidence.verification_status = EvidenceStatus.REJECTED.value
-        requirement.status = RequirementStatus.UNCLEAR.value
+        if requirement.status != RequirementStatus.UNCLEAR.value:
+            requirement.status = RequirementStatus.UNCLEAR.value
+            requirement.version = (requirement.version or 1) + 1
         db.flush()
         return evidence
 
@@ -320,7 +339,9 @@ def verify_requirement(db: Session, requirement: Requirement) -> RequirementEvid
         )
         if check.status != EvidenceStatus.VERIFIED.value:
             evidence.verification_status = EvidenceStatus.REJECTED.value
-            requirement.status = RequirementStatus.UNCLEAR.value
+            if requirement.status != RequirementStatus.UNCLEAR.value:
+                requirement.status = RequirementStatus.UNCLEAR.value
+                requirement.version = (requirement.version or 1) + 1
             db.flush()
         return evidence
 
@@ -345,7 +366,11 @@ def update_requirement(
     note: str | None = None,
     expected_version: int | None = None,
 ) -> Requirement:
-    """Apply a human edit and audit it. Humans can confirm only with evidence."""
+    """Apply a human edit and audit it. Humans can confirm only with evidence.
+
+    Version policy: increments version exactly once only when persisted
+    requirement state actually changes; rejected/failed/no-op do not.
+    """
     if requirement.archived_at is not None:
         raise AppError(
             ErrorCode.INVALID_INPUT,
@@ -509,12 +534,19 @@ def convert_assumption_to_confirmed(
     quote: str | None,
     statement: str | None = None,
     note: str | None = None,
+    expected_version: int | None = None,
 ) -> Requirement:
     """Create an evidence-backed confirmed requirement from an assumption.
 
     The original assumption and its decision history are preserved; a new
     requirement is created instead of overwriting the assumption.
     """
+    if expected_version is not None and expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
     if requirement.status != RequirementStatus.ASSUMPTION.value:
         raise AppError(
             ErrorCode.INVALID_INPUT,
@@ -790,8 +822,15 @@ def archive_requirement(
     *,
     requirement: Requirement,
     user: User,
+    expected_version: int | None = None,
 ) -> Requirement:
     """Soft-archive a requirement while preserving evidence and history."""
+    if expected_version is not None and expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
     if requirement.archived_at is None:
         requirement.archived_at = _now()
         requirement.archived_by_id = user.id
@@ -817,8 +856,15 @@ def restore_requirement(
     *,
     requirement: Requirement,
     user: User,
+    expected_version: int | None = None,
 ) -> Requirement:
     """Restore a soft-archived requirement."""
+    if expected_version is not None and expected_version != requirement.version:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Stale version: expected {expected_version}, current {requirement.version}. Refresh and retry.",
+            409,
+        )
     if requirement.archived_at is not None:
         requirement.archived_at = None
         requirement.archived_by_id = None

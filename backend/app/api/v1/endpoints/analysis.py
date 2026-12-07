@@ -184,15 +184,25 @@ def get_requirement_endpoint(
     summary="Re-verify a requirement's quotation",
 )
 def verify_requirement_endpoint(
-    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+    requirement_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    version: int = Query(..., ge=1),
 ) -> RequirementResponse:
     """Recompute the quotation against the preserved source and report."""
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
-    verify_requirement(db, requirement)
-    db.commit()
+    try:
+        verify_requirement(db, requirement, expected_version=version)
+        db.commit()
+    except AppError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception:
+        db.rollback()
+        raise
     return _to_requirement(db, requirement)
 
 
@@ -330,7 +340,7 @@ def convert_requirement_endpoint(
     db: DbSession,
     user: CurrentUser,
 ) -> RequirementResponse:
-    requirement = get_requirement(db, requirement_id)
+    requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
@@ -355,6 +365,7 @@ def convert_requirement_endpoint(
             quote=payload.quote,
             statement=payload.statement,
             note=payload.note,
+            expected_version=payload.version,
         )
         db.commit()
     except AppError as exc:
@@ -467,14 +478,17 @@ def attach_reply_evidence_endpoint(
     summary="Archive a requirement",
 )
 def archive_requirement_endpoint(
-    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+    requirement_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    version: int = Query(..., ge=1),
 ) -> RequirementResponse:
     """Soft-archive a requirement without deleting evidence or history."""
     requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
-    archive_requirement(db, requirement=requirement, user=user)
+    archive_requirement(db, requirement=requirement, user=user, expected_version=version)
     db.commit()
     return _to_requirement(db, requirement)
 
@@ -485,14 +499,17 @@ def archive_requirement_endpoint(
     summary="Restore an archived requirement",
 )
 def restore_requirement_endpoint(
-    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+    requirement_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    version: int = Query(..., ge=1),
 ) -> RequirementResponse:
     """Restore a soft-archived requirement."""
     requirement = get_requirement(db, requirement_id, lock=True)
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
-    restore_requirement(db, requirement=requirement, user=user)
+    restore_requirement(db, requirement=requirement, user=user, expected_version=version)
     db.commit()
     return _to_requirement(db, requirement)
 
@@ -504,9 +521,12 @@ def restore_requirement_endpoint(
     summary="Restore an archived requirement",
 )
 def unarchive_requirement_endpoint(
-    requirement_id: uuid.UUID, db: DbSession, user: CurrentUser
+    requirement_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    version: int = Query(..., ge=1),
 ) -> RequirementResponse:
-    return restore_requirement_endpoint(requirement_id, db, user)
+    return restore_requirement_endpoint(requirement_id, db, user, version=version)
 
 
 __all__ = ["router"]

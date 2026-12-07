@@ -117,7 +117,7 @@ class RequirementUpdateRequest(BaseModel):
     category: RequirementCategory | None = None
     status: RequirementStatus | None = None
     note: str | None = Field(default=None, max_length=2000)
-    version: int | None = None
+    version: int
 
 
 class RequirementCreateRequest(BaseModel):
@@ -136,7 +136,7 @@ class RequirementReviewRequest(BaseModel):
 
     action: str
     note: str | None = Field(default=None, max_length=2000)
-    version: int | None = None
+    version: int
 
 
 class RequirementConversionRequest(BaseModel):
@@ -146,6 +146,7 @@ class RequirementConversionRequest(BaseModel):
     quote: str | None = Field(default=None, max_length=4000)
     statement: str | None = Field(default=None, min_length=1, max_length=4000)
     note: str | None = Field(default=None, max_length=2000)
+    version: int
 
 
 class ClarificationRequest(BaseModel):
