@@ -72,6 +72,7 @@ export interface Source {
   received_at: string;
   created_at: string;
   deleted_at: string | null;
+  source_metadata?: Record<string, unknown> | null;
 }
 
 export interface SourceListResponse {
@@ -269,4 +270,41 @@ export const api = {
     body: { raw_text: string; label?: string | null; source_type?: string },
   ) =>
     apiRequest<Source>(`/projects/${projectId}/sources`, { method: "POST", body }),
+
+  uploadSource: async (projectId: string, file: File): Promise<Source> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const token = csrfToken ?? readCookie("briefready_csrf");
+    const headers: Record<string, string> = {};
+    if (token) headers["X-CSRF-Token"] = token;
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/v1/projects/${projectId}/sources/upload`,
+      {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+        cache: "no-store",
+        headers,
+      },
+    );
+    const text = await response.text();
+    let payload: unknown = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+    }
+    if (!response.ok) {
+      const data = (payload ?? {}) as { detail?: string; code?: string; fields?: string[] };
+      throw new ApiError(
+        response.status,
+        data.code ?? "UPLOAD_FAILED",
+        data.detail ?? `Upload failed with status ${response.status}.`,
+        data.fields ?? [],
+      );
+    }
+    return payload as Source;
+  },
 };

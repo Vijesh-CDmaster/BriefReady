@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { Textarea } from "@/components/ui/textarea";
 import {
+  acknowledgeBriefWarning,
   approveBrief,
   compareBriefVersions,
   compareRelatedBriefs,
@@ -17,7 +18,6 @@ import {
   exportBriefUrl,
   generateQuestions,
   getBrief,
-  getBriefVersion,
   listBriefDecisions,
   listBriefs,
   listBriefVersions,
@@ -27,9 +27,66 @@ import {
   addReply,
   updateBrief,
   updateQuestion,
+  validateBrief,
   type Brief,
+  type BriefItem,
+  type BriefProvenance,
+  type BriefSection,
+  type BriefValidation,
   type ClarificationQuestion,
 } from "@/lib/analysis";
+
+interface VersionDiffEntry {
+  type: string;
+  changed?: unknown;
+  left?: unknown;
+  right?: unknown;
+  added?: unknown;
+  removed?: unknown;
+  common?: unknown;
+}
+
+function diffLines(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((entry) => String(entry)) : [];
+}
+
+interface VersionSummary {
+  id?: string;
+  version_number: number | null;
+  status: string;
+  label: string | null;
+  created_at?: string;
+}
+
+interface VersionComparison {
+  left: VersionSummary;
+  right: VersionSummary;
+  diff: Record<string, VersionDiffEntry>;
+}
+
+interface RelatedBriefComparison {
+  left: {
+    brief_id: string;
+    version_id: string | null;
+    version_number: number | null;
+    status: string;
+  };
+  right: {
+    brief_id: string;
+    version_id: string | null;
+    version_number: number | null;
+    status: string;
+  };
+  diff: Record<string, VersionDiffEntry>;
+}
+
+const PROVENANCE_BADGES: Record<BriefProvenance, { label: string; className: string }> = {
+  verified_fact: { label: "Verified", className: "bg-green-100 text-green-800" },
+  client_statement: { label: "Client-provided", className: "bg-blue-100 text-blue-800" },
+  assumption: { label: "Assumption", className: "bg-amber-100 text-amber-900" },
+  suggestion: { label: "Suggestion · review", className: "bg-purple-100 text-purple-800" },
+  finding: { label: "Finding", className: "bg-rose-100 text-rose-800" },
+};
 
 export default function BriefPanel({ projectId }: { projectId: string }) {
   const [briefId, setBriefId] = useState<string | null>(null);
@@ -44,10 +101,14 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
   const [versions, setVersions] = useState<{ id: string; version_number: number; status: string; label: string | null; created_at: string; reason: string | null }[]>([]);
   const [decisions, setDecisions] = useState<{ id: string; action: string; actor: string | null; reason: string | null; version_number: number | null; from_status: string | null; to_status: string | null; created_at: string }[]>([]);
   const [selectedVersions, setSelectedVersions] = useState<string[]>([]);
-  const [compareResult, setCompareResult] = useState<any>(null);
+  const [compareResult, setCompareResult] = useState<VersionComparison | null>(null);
   const [comparing, setComparing] = useState(false);
-  const [relatedCompareResult, setRelatedCompareResult] = useState<any>(null);
+  const [relatedCompareResult, setRelatedCompareResult] = useState<RelatedBriefComparison | null>(null);
   const [comparingRelated, setComparingRelated] = useState(false);
+  const [ackingWarning, setAckingWarning] = useState<string | null>(null);
+  const [ackReason, setAckReason] = useState("");
+  const [savingAck, setSavingAck] = useState(false);
+  const [revalidating, setRevalidating] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [draft, setDraft] = useState<Brief | null>(null);
   const [saving, setSaving] = useState(false);
@@ -164,16 +225,105 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
     if (!brief || !draft) return;
     setSaving(true);
     try {
-      await updateBrief(brief.id, draft);
-      setBrief(draft);
+      // Only editable content is sent: status must go through the approval workflow.
+      await updateBrief(brief.id, {
+        title: draft.title,
+        overview: draft.overview,
+        business_objective: draft.business_objective,
+        target_users: draft.target_users,
+        confirmed_deliverables: draft.confirmed_deliverables,
+        functional_requirements: draft.functional_requirements,
+        non_functional_requirements: draft.non_functional_requirements,
+        technical_requirements: draft.technical_requirements,
+        design_requirements: draft.design_requirements,
+        content_requirements: draft.content_requirements,
+        integrations: draft.integrations,
+        client_responsibilities: draft.client_responsibilities,
+        developer_responsibilities: draft.developer_responsibilities,
+        deadlines: draft.deadlines,
+        budget: draft.budget,
+        constraints: draft.constraints,
+        exclusions: draft.exclusions,
+        unclear: draft.unclear,
+        missing: draft.missing,
+        conflicts: draft.conflicts,
+        acceptance_criteria: draft.acceptance_criteria,
+        definition_of_done: draft.definition_of_done,
+        pending_approvals: draft.pending_approvals,
+        sections: draft.sections,
+      });
+      const fresh = await getBrief(brief.id);
+      setBrief(fresh);
       setEditMode(false);
       setDraft(null);
-      toast.success("Brief updated");
+      toast.success("Brief updated and re-validated");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not save");
     } finally {
       setSaving(false);
     }
+  };
+
+  const applyValidation = (report: BriefValidation) => {
+    setBrief((current) =>
+      current
+        ? { ...current, validation: report, completeness_score: report.completeness_score }
+        : current,
+    );
+  };
+
+  const handleRevalidate = async () => {
+    if (!briefId) return;
+    setRevalidating(true);
+    try {
+      applyValidation(await validateBrief(briefId));
+      toast.success("Brief quality re-checked");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not re-check the brief");
+    } finally {
+      setRevalidating(false);
+    }
+  };
+
+  const handleAcknowledge = async (warningId: string) => {
+    if (!briefId) return;
+    setSavingAck(true);
+    try {
+      applyValidation(await acknowledgeBriefWarning(briefId, warningId, ackReason.trim()));
+      setAckingWarning(null);
+      setAckReason("");
+      toast.success("Warning acknowledged");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not acknowledge the warning");
+    } finally {
+      setSavingAck(false);
+    }
+  };
+
+  const updateSectionText = (index: number, value: string) => {
+    if (!draft?.sections) return;
+    const texts = value
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const next = draft.sections.map((section, sectionIndex) => {
+      if (sectionIndex !== index) return section;
+      const items: BriefItem[] = texts.map((text, itemIndex) => {
+        const existing = section.items[itemIndex];
+        if (existing) return { ...existing, text };
+        return {
+          text,
+          provenance: "client_statement" as const,
+          requires_review: true,
+          evidence: [],
+          requirement_id: null,
+          finding_id: null,
+          notes: null,
+        };
+      });
+      return { ...section, items };
+    });
+    setDraft({ ...draft, sections: next });
   };
 
   const handleCopy = async (text: string) => {
@@ -270,6 +420,30 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
 
   const renderBriefText = (b: Brief): string => {
     const lines: string[] = [`# ${b.title}`, ""];
+    if (b.sections && b.sections.length > 0) {
+      for (const s of b.sections) {
+        if (s.items.length === 0) continue;
+        lines.push(`## ${s.title}`, "");
+        for (const item of s.items) {
+          const label = PROVENANCE_BADGES[item.provenance] ?? PROVENANCE_BADGES.client_statement;
+          lines.push(`- ${item.text} (${label.label})`);
+          for (const ref of item.evidence) {
+            const where = [
+              ref.page ? `page ${ref.page}` : null,
+              ref.section ? ref.section : null,
+            ]
+              .filter(Boolean)
+              .join(", ");
+            lines.push(
+              `  - evidence [${ref.verification_status}]: “${ref.quote}”${where ? ` (${where})` : ""}`,
+            );
+          }
+        }
+        lines.push("");
+      }
+      if (b.validation) lines.push(`Completeness: ${b.validation.completeness_score}/100 — ${b.validation.summary}`, "");
+      return lines.join("\n");
+    }
     if (b.overview) lines.push(b.overview, "");
     const add = (t: string, v: string | string[] | null) => {
       if (!v || (Array.isArray(v) && v.length === 0)) return;
@@ -300,6 +474,64 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
     add("Pending approvals", b.pending_approvals);
     return lines.join("\n");
   };
+
+  const renderSections = (sections: BriefSection[]) => (
+    <div className="space-y-4">
+      {sections.map((s) => (
+        <div key={s.key} className="space-y-2">
+          <h3 className="text-sm font-semibold">{s.title}</h3>
+          {s.items.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No supported information for this section.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {s.items.map((item, index) => {
+                const badge =
+                  PROVENANCE_BADGES[item.provenance] ?? PROVENANCE_BADGES.client_statement;
+                return (
+                  <li key={`${s.key}-${index}`} className="rounded border p-2 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                      {item.requires_review ? (
+                        <span className="text-[10px] text-amber-700">needs review</span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap">{item.text}</p>
+                    {item.notes ? (
+                      <p className="mt-1 text-xs text-muted-foreground">{item.notes}</p>
+                    ) : null}
+                    {item.evidence.length > 0 ? (
+                      <details className="mt-1 text-xs text-muted-foreground">
+                        <summary className="cursor-pointer">
+                          Evidence ({item.evidence.length})
+                        </summary>
+                        <ul className="mt-1 space-y-1">
+                          {item.evidence.map((ref, refIndex) => (
+                            <li key={`${s.key}-${index}-${refIndex}`}>
+                              <span className="font-medium">{ref.verification_status}</span>
+                              {ref.source_label ? ` · ${ref.source_label}` : ""}
+                              {ref.page ? ` · page ${ref.page}` : ""}
+                              {ref.section ? ` · ${ref.section}` : ""}
+                              <blockquote className="border-l pl-2">“{ref.quote}”</blockquote>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
+  );
 
   const section = (title: string, items: string[] | null | undefined) => {
     if (!items || items.length === 0) return null;
@@ -379,6 +611,24 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
           </div>
 
           {editMode && draft ? (
+            draft.sections && draft.sections.length > 0 ? (
+              <div className="space-y-3">
+                {draft.sections.map((s, index) => (
+                  <div key={s.key}>
+                    <label className="block text-xs font-medium">{s.title}</label>
+                    <Textarea
+                      value={s.items.map((item) => item.text).join("\n")}
+                      onChange={(e) => updateSectionText(index, e.target.value)}
+                      rows={Math.min(8, Math.max(2, s.items.length + 1))}
+                    />
+                  </div>
+                ))}
+                <p className="text-xs text-muted-foreground">
+                  One statement per line. Edited statements keep their evidence only when the text
+                  is unchanged; new text is saved as an unverified statement that needs review.
+                </p>
+              </div>
+            ) : (
             <div className="space-y-3">
               <label className="block text-xs font-medium">Overview</label>
               <Textarea
@@ -439,6 +689,11 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
                 </div>
               ))}
             </div>
+            )
+          ) : (
+            <>
+          {brief.sections && brief.sections.length > 0 ? (
+            renderSections(brief.sections)
           ) : (
             <>
               {brief.overview ? (
@@ -464,6 +719,8 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
           {section("Acceptance criteria", brief.acceptance_criteria)}
           {section("Definition of done", brief.definition_of_done)}
           {section("Pending approvals", brief.pending_approvals)}
+            </>
+          )}
 
           {brief.deliverables_checklist && brief.deliverables_checklist.length > 0 ? (
             <div className="space-y-1">
@@ -518,7 +775,7 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
               </Button>
             ) : null}
             <Button size="sm" onClick={() => void handleApprove("approve")}>
-              Approve
+              Submit for approval
             </Button>
             <Button variant="destructive" size="sm" onClick={() => void handleApprove("reject")}>
               Reject
@@ -528,6 +785,147 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
             </Button>
           </div>
           </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Brief quality</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {brief.validation ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                    brief.validation.status === "ready_for_review"
+                      ? "bg-green-100 text-green-800"
+                      : brief.validation.status === "needs_review"
+                        ? "bg-yellow-100 text-yellow-800"
+                        : "bg-red-100 text-red-800"
+                  }`}
+                >
+                  {brief.validation.status === "ready_for_review"
+                    ? "Ready for review"
+                    : brief.validation.status === "needs_review"
+                      ? "Needs review"
+                      : "Incomplete"}
+                </span>
+                <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
+                  Completeness {brief.validation.completeness_score}/100
+                </span>
+              </div>
+              <p className="text-sm text-muted-foreground">{brief.validation.summary}</p>
+              {brief.validation.coverage ? (
+                <p className="text-xs text-muted-foreground">
+                  Requirement coverage: {brief.validation.coverage.covered}/
+                  {brief.validation.coverage.confirmed_total} confirmed requirements (
+                  {brief.validation.coverage.percent}%).
+                </p>
+              ) : null}
+              {brief.validation.warnings.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No open warnings.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {brief.validation.warnings.map((warning) => {
+                    const acknowledged = (brief.validation?.acknowledgements ?? []).find(
+                      (entry) => entry.warning_id === warning.id,
+                    );
+                    return (
+                      <li key={warning.id} className="rounded border p-2 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">{warning.label}</span>
+                          <span className="text-xs uppercase text-muted-foreground">
+                            {warning.severity}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">{warning.detail}</p>
+                        {acknowledged ? (
+                          <p className="mt-1 text-xs text-green-700">
+                            Acknowledged: {acknowledged.reason}
+                          </p>
+                        ) : ackingWarning === warning.id ? (
+                          <div className="mt-1 space-y-1">
+                            <Textarea
+                              value={ackReason}
+                              onChange={(e) => setAckReason(e.target.value)}
+                              rows={2}
+                              placeholder="Why is this acceptable? (min 3 characters)"
+                            />
+                            <div className="flex gap-2">
+                              <Button
+                                size="xs"
+                                onClick={() => void handleAcknowledge(warning.id)}
+                                disabled={savingAck}
+                              >
+                                {savingAck ? "Saving…" : "Save acknowledgement"}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => {
+                                  setAckingWarning(null);
+                                  setAckReason("");
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            className="mt-1"
+                            onClick={() => {
+                              setAckingWarning(warning.id);
+                              setAckReason("");
+                            }}
+                          >
+                            Acknowledge
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleRevalidate()}
+                  disabled={revalidating}
+                >
+                  {revalidating ? "Re-checking…" : "Re-check quality"}
+                </Button>
+              </div>
+              {brief.generation_meta && typeof brief.generation_meta.engine === "string" ? (
+                <p className="text-xs text-muted-foreground">
+                  Generated by {String(brief.generation_meta.engine)}
+                  {Boolean(brief.generation_meta.embeddings_available)
+                    ? " with local semantic grouping"
+                    : " without the local embedding model"}{" "}
+                  · {String(brief.generation_meta.requirement_count ?? 0)} requirements ·{" "}
+                  {String(brief.generation_meta.evidence_count ?? 0)} evidence references
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                This brief has no quality report yet.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void handleRevalidate()}
+                disabled={revalidating}
+              >
+                {revalidating ? "Checking…" : "Check quality"}
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>
@@ -699,8 +1097,11 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {Object.entries(compareResult.diff as Record<string, any>).map(([field, info]) => {
-              if (!info.changed && (!info.added || info.added.length === 0) && (!info.removed || info.removed.length === 0)) return null;
+            {Object.entries(compareResult.diff).map(([field, info]) => {
+              const added = diffLines(info.added);
+              const removed = diffLines(info.removed);
+              const common = diffLines(info.common);
+              if (!info.changed && added.length === 0 && removed.length === 0) return null;
               return (
                 <div key={field} className="rounded border p-2">
                   <div className="font-semibold">{field}</div>
@@ -709,16 +1110,16 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
                       <div className="text-red-700">- {String(info.left ?? "(empty)")}</div>
                       <div className="text-green-700">+ {String(info.right ?? "(empty)")}</div>
                     </div>
-                  ) : info.added || info.removed ? (
+                  ) : added.length > 0 || removed.length > 0 ? (
                     <div className="space-y-1">
-                      {info.removed?.map((x: string, i: number) => (
+                      {removed.map((x, i) => (
                         <div key={`r${i}`} className="text-red-700">- {x}</div>
                       ))}
-                      {info.added?.map((x: string, i: number) => (
+                      {added.map((x, i) => (
                         <div key={`a${i}`} className="text-green-700">+ {x}</div>
                       ))}
-                      {info.common?.length ? (
-                        <div className="text-muted-foreground">unchanged: {info.common.length}</div>
+                      {common.length > 0 ? (
+                        <div className="text-muted-foreground">unchanged: {common.length}</div>
                       ) : null}
                     </div>
                   ) : (
@@ -742,8 +1143,10 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {Object.entries(relatedCompareResult.diff as Record<string, any>).map(([field, info]) => {
-              if (!info.changed && (!info.added || info.added.length === 0) && (!info.removed || info.removed.length === 0)) return null;
+            {Object.entries(relatedCompareResult.diff).map(([field, info]) => {
+              const added = diffLines(info.added);
+              const removed = diffLines(info.removed);
+              if (!info.changed && added.length === 0 && removed.length === 0) return null;
               return (
                 <div key={field} className="rounded border p-2">
                   <div className="font-semibold">{field}</div>
@@ -752,12 +1155,12 @@ export default function BriefPanel({ projectId }: { projectId: string }) {
                       <div className="text-red-700">- {String(info.left ?? "(empty)")}</div>
                       <div className="text-green-700">+ {String(info.right ?? "(empty)")}</div>
                     </div>
-                  ) : info.added || info.removed ? (
+                  ) : added.length > 0 || removed.length > 0 ? (
                     <div className="space-y-1">
-                      {info.removed?.map((x: string, i: number) => (
+                      {removed.map((x, i) => (
                         <div key={`r${i}`} className="text-red-700">- {x}</div>
                       ))}
-                      {info.added?.map((x: string, i: number) => (
+                      {added.map((x, i) => (
                         <div key={`a${i}`} className="text-green-700">+ {x}</div>
                       ))}
                     </div>

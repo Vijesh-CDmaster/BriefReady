@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, FileText, Lock, Play, Sparkles } from "lucide-react";
+import { Activity, ArrowLeft, FileText, History, Lock, MessageSquare, Play, ShieldAlert, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -46,6 +46,7 @@ export default function ProjectPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -70,6 +71,30 @@ export default function ProjectPage() {
       cancelled = true;
     };
   }, [session, projectId]);
+
+  async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await api.uploadSource(projectId, file);
+      setSources((current) => [created, ...current]);
+      setProject((current) =>
+        current ? { ...current, source_count: current.source_count + 1 } : current,
+      );
+      setNotice(`Uploaded ${file.name} and stored its extracted text as a source.`);
+      toast.success("Document uploaded.");
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Unable to upload the document.";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setUploading(false);
+      event.target.value = "";
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -158,7 +183,47 @@ export default function ProjectPage() {
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/clarifications`} />}
+          >
+            <MessageSquare className="size-4" aria-hidden="true" />
+            Review
+          </Button>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/changes`} />}
+          >
+            <History className="size-4" aria-hidden="true" />
+            Changes
+          </Button>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/risks`} />}
+          >
+            <ShieldAlert className="size-4" aria-hidden="true" />
+            Risks
+          </Button>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/monitoring`} />}
+          >
+            <Activity className="size-4" aria-hidden="true" />
+            Monitoring
+          </Button>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href={`/dashboard/projects/${projectId}/reports`} />}
+          >
+            <FileText className="size-4" aria-hidden="true" />
+            Reports
+          </Button>
           <Button
             variant="outline"
             nativeButton={false}
@@ -260,6 +325,26 @@ export default function ProjectPage() {
         </Card>
 
         <section className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Upload document</CardTitle>
+              <CardDescription>
+                Upload a PDF, DOCX, or TXT file. Its text is extracted and stored as an immutable source.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Input
+                type="file"
+                accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                onChange={(event) => void handleUpload(event)}
+                disabled={uploading}
+              />
+              <p className="text-xs text-muted-foreground">
+                {uploading ? "Uploading and extracting text…" : "Maximum 10 MB."}
+              </p>
+            </CardContent>
+          </Card>
+
           <div className="flex items-center justify-between">
             <h2 className="font-heading text-lg font-semibold">
               Original request{sources.length === 1 ? "" : "s"}
@@ -290,6 +375,14 @@ export default function ProjectPage() {
                 <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
                   {source.raw_content}
                 </pre>
+                {source.source_metadata ? (
+                  <p className="text-xs text-muted-foreground">
+                    {String(source.source_metadata.filename ?? "")}
+                    {source.source_metadata.page_count
+                      ? ` · ${source.source_metadata.page_count} page(s)`
+                      : ""}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>
                     {source.raw_content.length.toLocaleString()} chars ·{" "}

@@ -267,6 +267,28 @@ def detect_and_store(
             conflict_category=cat,
         )
 
+    for index, quality in enumerate(getattr(report, "quality", []) or []):
+        quote = quality.payload.get("quote") if isinstance(quality.payload, dict) else None
+        char_start = quality.payload.get("char_start") if isinstance(quality.payload, dict) else None
+        char_end = quality.payload.get("char_end") if isinstance(quality.payload, dict) else None
+        requirement_statement = quality.payload.get("requirement") if isinstance(quality.payload, dict) else None
+        rid = _link_requirement(
+            db, project.id, requirement_statement if isinstance(requirement_statement, str) else quote
+        )
+        upsert(
+            kind="quality",
+            key=f"{quality.category}:{index}:{(requirement_statement or '')[:40]}",
+            title=f"Quality: {quality.category or 'requirement'}",
+            detail=quality.payload.get("reason", quality.summary) if isinstance(quality.payload, dict) else quality.summary,
+            priority="medium",
+            quote=quote if isinstance(quote, str) else None,
+            char_start=char_start if isinstance(char_start, int) else None,
+            char_end=char_end if isinstance(char_end, int) else None,
+            extra=quality.payload if isinstance(quality.payload, dict) else {},
+            severity=quality.severity,
+            requirement_id=rid,
+        )
+
     db.flush()
     return stored
 

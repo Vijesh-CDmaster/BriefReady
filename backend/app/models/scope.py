@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base, TimestampMixin
 from app.models.enums import sql_in_clause
 
-FINDING_KINDS = ("ambiguity", "gap", "conflict", "risk")
+FINDING_KINDS = ("ambiguity", "gap", "conflict", "risk", "quality")
 FINDING_STATUSES = ("open", "under_review", "resolved", "dismissed", "not_applicable")
 FINDING_PRIORITIES = ("blocker", "high", "medium", "low")
 #: Severity levels for ambiguity intelligence (Milestone 2).

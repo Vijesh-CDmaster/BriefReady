@@ -17,7 +17,14 @@ from app.models.brief import ClarificationQuestion
 from app.models.enums import SourceType
 from app.models.analysis import AnalysisRun
 from app.modules.analysis.service import run_analysis
-from app.modules.briefs.service import generate_brief, render_csv, render_markdown
+from app.modules.briefs.service import (
+    acknowledge_brief_warning,
+    generate_brief,
+    refresh_validation,
+    render_csv,
+    render_markdown,
+    sanitize_sections,
+)
 from app.modules.analysis.service import record_clarification_reply
 from app.schemas.analysis import ClarificationReplyRequest
 from app.modules.briefs.questions import generate_questions
@@ -95,6 +102,7 @@ def _compare_snapshots(sl: dict[str, Any], sr: dict[str, Any]) -> dict[str, Any]
         "definition_of_done",
         "pending_approvals",
         "deliverables_checklist",
+        "sections",
     ]
     diff: dict[str, Any] = {}
     for f in fields:
@@ -215,6 +223,10 @@ def get_brief(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str
         "definition_of_done": brief.definition_of_done or [],
         "pending_approvals": brief.pending_approvals or [],
         "deliverables_checklist": brief.deliverables_checklist or [],
+        "sections": brief.sections or [],
+        "validation": brief.validation or None,
+        "completeness_score": brief.completeness_score,
+        "generation_meta": brief.generation_meta or {},
         "readiness_score": brief.readiness_score,
         "status": brief.status,
         "parent_brief_id": str(brief.parent_brief_id) if brief.parent_brief_id else None,
@@ -266,6 +278,7 @@ def update_brief(
         "definition_of_done",
         "pending_approvals",
         "deliverables_checklist",
+        "sections",
     }
     # Brief status changes must go through the dedicated approval workflow
     # (POST /briefs/{id}/approve), which records a BriefDecision. Direct edits
@@ -277,12 +290,79 @@ def update_brief(
             status_code=403,
             detail="Brief status can only be changed via the approval workflow.",
         )
+    if "sections" in payload:
+        from fastapi import HTTPException
+
+        try:
+            brief.sections = sanitize_sections(
+                payload["sections"], previous=brief.sections or []
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     for key, value in payload.items():
-        if key in allowed:
+        if key in allowed and key != "sections":
             setattr(brief, key, value)
+    if brief.sections:
+        # Editing content changes coverage and support; recompute honestly.
+        refresh_validation(db, brief)
     db.commit()
     db.refresh(brief)
     return {"id": str(brief.id)}
+
+
+@router.post("/briefs/{brief_id}/validate")
+def validate_brief_now(
+    brief_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> dict[str, Any]:
+    """Recompute the brief's quality report from current project data."""
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
+    report = refresh_validation(db, brief)
+    db.commit()
+    return report
+
+
+@router.post("/briefs/{brief_id}/warnings/{warning_id}/acknowledge")
+def acknowledge_brief_validation_warning(
+    brief_id: uuid.UUID,
+    warning_id: str,
+    payload: dict[str, Any],
+    db: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """Record that a reviewer consciously accepted one active warning."""
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
+    if brief.status not in ("draft", "rejected"):
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=409,
+            detail="Warnings can only be acknowledged on a draft brief.",
+        )
+    reason = str(payload.get("reason") or "")
+    try:
+        report = acknowledge_brief_warning(
+            db,
+            brief,
+            warning_id=warning_id,
+            reason=reason,
+            user_id=user.id,
+        )
+    except ValueError as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return report
 
 
 @router.post("/briefs/{brief_id}/new-draft", status_code=201)
@@ -295,19 +375,9 @@ def new_draft_from_brief(
 
         raise HTTPException(status_code=404, detail="Brief not found.")
     require_project_permission(db, source.project_id, user, Permission.PROJECT_UPDATE)
-    snap = _snapshot(source)
-    for k in ("id", "created_at", "updated_at", "status", "parent_brief_id", "created_by_id", "workspace_id", "project_id", "analysis_run_id"):
-        snap.pop(k, None)
-    new_brief = Brief(
-        workspace_id=source.workspace_id,
-        project_id=source.project_id,
-        analysis_run_id=source.analysis_run_id,
-        parent_brief_id=source.id,
-        created_by_id=user.id,
-        status="draft",
-        **{k: v for k, v in snap.items() if hasattr(Brief, k)},
-    )
-    db.add(new_brief)
+    from app.modules.briefs.service import clone_brief_as_draft
+
+    new_brief = clone_brief_as_draft(db, source, user.id, reason="New draft from brief")
     db.commit()
     db.refresh(new_brief)
     return {"id": str(new_brief.id), "parent_brief_id": str(source.id)}

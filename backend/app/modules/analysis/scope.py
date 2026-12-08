@@ -206,6 +206,7 @@ class ScopeReport:
     ambiguities: list[AmbiguityFinding] = field(default_factory=list)
     gaps: list[GapFinding] = field(default_factory=list)
     conflicts: list[Finding] = field(default_factory=list)
+    quality: list[Finding] = field(default_factory=list)
 
     @property
     def blocker_count(self) -> int:
@@ -601,4 +602,17 @@ def build_report(
     report.ambiguities = detect_ambiguities(text)
     report.gaps = detect_gaps(text, project_type, requirements)
     report.conflicts = detect_conflicts(text, requirements)
+    try:
+        from app.modules.analysis.quality import detect_quality
+
+        report.quality = detect_quality(text, requirements)
+    except Exception:
+        report.quality = []
     return report
+
+
+def detect_quality(text: str, requirements: list[str] | None = None) -> list[Finding]:
+    """Compatibility alias for requirement-quality detection."""
+    from app.modules.analysis.quality import detect_quality as _detect
+
+    return _detect(text, requirements)
