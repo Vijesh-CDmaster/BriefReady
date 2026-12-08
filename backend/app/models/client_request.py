@@ -23,6 +23,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    JSON,
     String,
     Text,
     Uuid,
@@ -45,6 +46,12 @@ IMMUTABLE_EVIDENCE_FIELDS: tuple[str, ...] = (
     "raw_content",
     "content_sha256",
     "received_at",
+    "source_metadata",
+    "file_name",
+    "file_size",
+    "file_content_type",
+    "file_sha256",
+    "file_storage_path",
 )
 
 #: Tenancy fields that must never change after insertion.
@@ -98,9 +105,16 @@ class ClientRequest(Base):
         server_default=SourceType.ORIGINAL_REQUEST.value,
     )
     label: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    source_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     pii_redacted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # Uploaded-document metadata (immutable evidence).
+    file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    file_size: Mapped[int | None] = mapped_column(nullable=True)
+    file_content_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

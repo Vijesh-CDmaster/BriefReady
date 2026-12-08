@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "briefready.ml.data.schema.v1",
+  "title": "BriefReady C1 training row",
+  "description": "One example for the C1 project-type classifier. The label enum mirrors ProjectType in app/models/enums.py; the order here is frozen and must not be reordered silently.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "text",
+    "label",
+    "split",
+    "source_id",
+    "client_key",
+    "synthetic",
+    "redaction_manifest"
+  ],
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200000,
+      "description": "Text to classify. Must be non-blank after trimming."
+    },
+    "label": {
+      "type": "string",
+      "enum": [
+        "general",
+        "website",
+        "mobile_app",
+        "saas",
+        "ecommerce",
+        "api",
+        "automation",
+        "book",
+        "brand",
+        "ai_ml"
+      ]
+    },
+    "split": {
+      "type": "string",
+      "enum": ["train", "validation", "test"]
+    },
+    "source_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "client_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Grouping key. All rows sharing a client_key must stay in one split."
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "generator": {
+      "type": ["string", "null"],
+      "description": "Generator id and version when synthetic is true; otherwise null."
+    },
+    "redaction_manifest": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the redaction manifest for the source. A manifest is a claim; see redaction_verification.md."
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"synthetic": {"const": true}}, "required": ["synthetic"]},
+      "then": {"required": ["generator"]}
+    }
+  ]
+}

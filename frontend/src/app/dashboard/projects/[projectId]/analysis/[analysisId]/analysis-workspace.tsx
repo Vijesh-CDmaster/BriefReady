@@ -1061,6 +1061,7 @@ export default function AnalysisWorkspace({
                     value={clarifyPriority}
                     onChange={(e) => setClarifyPriority(e.target.value)}
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                    aria-label="Clarification priority"
                   >
                     <option value="high">High</option>
                     <option value="medium">Medium</option>
@@ -1082,6 +1083,7 @@ export default function AnalysisWorkspace({
                     value={convertSourceId}
                     onChange={(e) => setConvertSourceId(e.target.value)}
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
+                    aria-label="Evidence source"
                   >
                     <option value="">Latest/selected source</option>
                     {source ? <option value={source.id}>{source.id.slice(0, 8)}</option> : null}
@@ -1473,6 +1475,12 @@ export default function AnalysisWorkspace({
                       ) : null}
                     </div>
                     <p className="mt-1 text-muted-foreground">{finding.detail}</p>
+                    {finding.kind === "gap" &&
+                    typeof finding.extra?.question === "string" ? (
+                      <p className="mt-1 text-xs font-medium">
+                        Ask: {finding.extra.question}
+                      </p>
+                    ) : null}
                     {finding.quote ? (
                       <p className="mt-1 font-mono text-xs text-foreground/80">
                         “{finding.quote}”

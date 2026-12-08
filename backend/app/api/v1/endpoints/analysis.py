@@ -112,6 +112,7 @@ def create_analysis(
         user=user,
         settings=settings,
         use_ai=payload.use_ai,
+        redactions=[(r.get("start"), r.get("end")) for r in (payload.redactions or []) if r.get("start") is not None and r.get("end") is not None],
     )
     db.commit()
     return _to_analysis(db, run)
@@ -222,6 +223,13 @@ def update_requirement_endpoint(
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
+    from app.modules.changes import service as change_service
+
+    before = {
+        "statement": requirement.statement,
+        "category": requirement.category,
+        "status": requirement.status,
+    }
     update_requirement(
         db,
         requirement=requirement,
@@ -231,6 +239,18 @@ def update_requirement_endpoint(
         status=payload.status.value if payload.status else None,
         note=payload.note,
         expected_version=payload.version,
+    )
+    change_service.record_requirement_diff(
+        db,
+        requirement=requirement,
+        previous=before,
+        new={
+            "statement": requirement.statement,
+            "category": requirement.category,
+            "status": requirement.status,
+        },
+        reason=payload.note or "Requirement edited",
+        author_user_id=user.id,
     )
     db.commit()
     return _to_requirement(db, requirement)
@@ -263,6 +283,25 @@ def create_requirement_endpoint(
         quote=payload.quote,
         analysis_run_id=payload.analysis_run_id,
     )
+    from app.modules.changes import service as change_service
+
+    change_service.record_change(
+        db,
+        project_id=project.id,
+        workspace_id=project.workspace_id,
+        change_type="addition",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        requirement_id=requirement.id,
+        new_value={
+            "statement": requirement.statement,
+            "category": requirement.category,
+            "status": requirement.status,
+        },
+        reason="Requirement added",
+        source_request_id=source.id,
+        author_user_id=user.id,
+    )
     db.commit()
     return _to_requirement(db, requirement)
 
@@ -283,6 +322,7 @@ def review_requirement_endpoint(
     require_project_permission(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
+    before_status = requirement.status
     review_requirement(
         db,
         requirement=requirement,
@@ -291,6 +331,17 @@ def review_requirement_endpoint(
         note=payload.note,
         expected_version=payload.version,
     )
+    if requirement.status != before_status:
+        from app.modules.changes import service as change_service
+
+        change_service.record_requirement_diff(
+            db,
+            requirement=requirement,
+            previous={"status": before_status},
+            new={"status": requirement.status},
+            reason=f"Review action: {payload.action}",
+            author_user_id=user.id,
+        )
     db.commit()
     return _to_requirement(db, requirement)
 
@@ -489,6 +540,21 @@ def archive_requirement_endpoint(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
     archive_requirement(db, requirement=requirement, user=user, expected_version=version)
+    from app.modules.changes import service as change_service
+
+    change_service.record_change(
+        db,
+        project_id=requirement.project_id,
+        workspace_id=requirement.workspace_id,
+        change_type="removal",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        requirement_id=requirement.id,
+        previous_value={"statement": requirement.statement},
+        new_value={"archived": True},
+        reason="Requirement archived",
+        author_user_id=user.id,
+    )
     db.commit()
     return _to_requirement(db, requirement)
 
@@ -510,6 +576,21 @@ def restore_requirement_endpoint(
         db, requirement.project_id, user, Permission.PROJECT_UPDATE
     )
     restore_requirement(db, requirement=requirement, user=user, expected_version=version)
+    from app.modules.changes import service as change_service
+
+    change_service.record_change(
+        db,
+        project_id=requirement.project_id,
+        workspace_id=requirement.workspace_id,
+        change_type="reversion",
+        entity_type="requirement",
+        entity_id=requirement.id,
+        requirement_id=requirement.id,
+        previous_value={"archived": True},
+        new_value={"statement": requirement.statement, "archived": False},
+        reason="Requirement restored",
+        author_user_id=user.id,
+    )
     db.commit()
     return _to_requirement(db, requirement)
 

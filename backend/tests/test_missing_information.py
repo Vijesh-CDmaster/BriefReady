@@ -64,6 +64,15 @@ def test_gap_importance_not_all_required() -> None:
     assert any(g.importance != "required" for g in gaps)
 
 
+def test_scope_gap_api_includes_actionable_question(api_client: TestClient) -> None:
+    _, _, project_id, _, headers = _project_with_source(api_client)
+    data = _detect(api_client, project_id, headers)
+    gap = next(item for item in data["items"] if item["kind"] == "gap")
+
+    assert gap["detail"]
+    assert gap["extra"]["question"].endswith("?")
+
+
 def test_gap_importance_documented_keys() -> None:
     assert gap_importance("deadline") == "required"
     assert gap_importance("analytics") == "optional"

@@ -1,0 +1,18 @@
+{
+  "$comment": "Generated from app.models.enums.ProjectType. Do not edit by hand: a label is a spec change and the enum and this file must change together.",
+  "source": "app.models.enums.ProjectType",
+  "count": 10,
+  "labels": [
+    "general",
+    "website",
+    "mobile_app",
+    "saas",
+    "ecommerce",
+    "api",
+    "automation",
+    "book",
+    "brand",
+    "ai_ml"
+  ],
+  "frozen": true
+}

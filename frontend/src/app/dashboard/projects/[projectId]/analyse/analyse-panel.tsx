@@ -17,6 +17,7 @@ import {
   type AnalysisRun,
   type ProjectSource,
 } from "@/lib/analysis";
+import { api } from "@/lib/api";
 
 interface Loaded {
   sources: ProjectSource[];
@@ -30,6 +31,10 @@ export default function AnalysePanel({ projectId }: { projectId: string }) {
   const [sourceId, setSourceId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [useAi, setUseAi] = useState(true);
+  const [pii, setPii] = useState<{ type: string; value: string; start: number; end: number }[]>([]);
+  const [selectedPii, setSelectedPii] = useState<Set<number>>(new Set());
+  const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fetchAll = useCallback(async (): Promise<Loaded> => {
@@ -63,12 +68,29 @@ export default function AnalysePanel({ projectId }: { projectId: string }) {
     };
   }, [fetchAll]);
 
+  useEffect(() => {
+    if (!sourceId) return;
+    const src = sources.find((s) => s.id === sourceId);
+    if (!src?.raw_text) return;
+    api
+      .detectPii(projectId, src.raw_text)
+      .then((r) => {
+        setPii(r.items);
+        setSelectedPii(new Set(r.items.map((_, i) => i)));
+        setConfirmed(false);
+      })
+      .catch(() => setPii([]));
+  }, [sourceId, sources, projectId]);
+
   const analyse = async () => {
     if (!sourceId) return;
     setBusy(true);
     setError(null);
     try {
-      const run = await runAnalysis(projectId, sourceId);
+      const redactions = pii
+        .map((p, i) => (selectedPii.has(i) ? { start: p.start, end: p.end } : null))
+        .filter((x): x is { start: number; end: number } => x !== null);
+      const run = await runAnalysis(projectId, sourceId, useAi, redactions);
       router.push(`/dashboard/projects/${projectId}/analysis/${run.id}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Analysis failed");
@@ -150,6 +172,52 @@ export default function AnalysePanel({ projectId }: { projectId: string }) {
               </select>
             </div>
 
+            {pii.length > 0 ? (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-2">
+                <p className="font-semibold">Detected PII before AI processing ({pii.length})</p>
+                <ul className="space-y-1">
+                  {pii.map((p, i) => (
+                    <li key={i} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedPii.has(i)}
+                        onChange={(e) => {
+                          setSelectedPii((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(i);
+                            else next.delete(i);
+                            return next;
+                          });
+                        }}
+                      />
+                      <span>{p.type}: {p.value}</span>
+                      <span className="text-muted-foreground">(offset {p.start}-{p.end})</span>
+                    </li>
+                  ))}
+                </ul>
+                <div>
+                  <p className="font-semibold">AI-bound preview</p>
+                  <pre className="mt-1 max-h-32 overflow-auto rounded bg-white/60 p-2 text-[10px] text-foreground">
+                    {(() => {
+                      const src = sources.find((s) => s.id === sourceId)?.raw_text ?? "";
+                      const spans = pii
+                        .map((p, i) => (selectedPii.has(i) ? [p.start, p.end] as [number, number] : null))
+                        .filter((x): x is [number, number] => x !== null);
+                      let out = src;
+                      for (const [s, e] of [...spans].sort((a, b) => b[0] - a[0])) {
+                        out = out.slice(0, s) + "[REDACTED]" + out.slice(e);
+                      }
+                      return out.slice(0, 400);
+                    })()}
+                  </pre>
+                </div>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+                  I confirm the redaction choices above
+                </label>
+              </div>
+            ) : null}
+
             {busy ? (
               <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -159,10 +227,15 @@ export default function AnalysePanel({ projectId }: { projectId: string }) {
               </div>
             ) : null}
 
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} />
+              Use AI extraction (falls back to rule-only if unavailable)
+            </label>
+
             <Button
               type="button"
               onClick={() => void analyse()}
-              disabled={busy || !sourceId}
+              disabled={busy || !sourceId || (pii.length > 0 && !confirmed)}
             >
               <Play className="size-3.5" aria-hidden="true" />
               {busy ? "Analysing…" : "Run analysis"}

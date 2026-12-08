@@ -69,14 +69,99 @@ export interface Source {
   raw_content: string;
   content_sha256: string;
   pii_redacted: boolean;
+  file_name: string | null;
+  file_size: number | null;
+  file_content_type: string | null;
+  file_sha256: string | null;
   received_at: string;
   created_at: string;
   deleted_at: string | null;
+  source_metadata?: Record<string, unknown> | null;
 }
 
 export interface SourceListResponse {
   items: Source[];
   total: number;
+}
+
+export interface ReadinessBreakdown {
+  dimensions?: Record<string, number>;
+}
+
+export interface ReadinessHistoryItem {
+  id: string;
+  brief_id: string | null;
+  brief_version_number: number | null;
+  scope_change_id: string | null;
+  previous_score: number | null;
+  new_score: number;
+  previous_breakdown: ReadinessBreakdown | null;
+  new_breakdown: ReadinessBreakdown | null;
+  trigger: string;
+  system_generated: boolean;
+  actor_user_id: string | null;
+  actor_display_name: string | null;
+  recorded_at: string | null;
+  explanation: string | null;
+}
+
+export interface ReadinessHistoryResponse {
+  items: ReadinessHistoryItem[];
+}
+
+export interface AuditEventItem {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  actor_user_id: string | null;
+  old_value: unknown;
+  new_value: unknown;
+  reason: string | null;
+  created_at: string | null;
+}
+
+export interface AuditEventResponse {
+  items: AuditEventItem[];
+}
+
+export interface ClientInvitation {
+  id: string;
+  project_id: string;
+  recipient_email: string | null;
+  status: "active" | "expired" | "revoked";
+  created_at: string | null;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreatedClientInvitation extends ClientInvitation {
+  token: string;
+}
+
+export interface ClientPortalQuestion {
+  id: string;
+  question: string;
+  why_clarification: string | null;
+  impact_if_unanswered: string | null;
+  suggested_format: string | null;
+  priority: string;
+  answer_options: string[];
+}
+
+export interface ClientPortalData {
+  project_name: string;
+  client_label: string | null;
+  expires_at: string;
+  brief_review: ClientPortalBriefReview | null;
+  questions: ClientPortalQuestion[];
+}
+
+export interface ClientPortalBriefReview {
+  brief_id: string;
+  title: string;
+  sections: { title: string; items: string[] }[];
+  content_sha256: string;
 }
 
 export interface DetectionResult {
@@ -99,6 +184,8 @@ export const PROJECT_TYPES = [
   { value: "book", label: "Book / manuscript" },
   { value: "brand", label: "Brand / identity" },
   { value: "ai_ml", label: "AI / ML" },
+  { value: "ai", label: "AI" },
+  { value: "ml", label: "ML" },
 ] as const;
 
 export const PROJECT_STATUS_LABELS: Record<string, string> = {
@@ -115,6 +202,13 @@ export function getApiBaseUrl(): string {
   return configured && configured.length > 0
     ? configured.replace(/\/+$/, "")
     : "http://127.0.0.1:8000";
+}
+
+function getApiUrl(path: string): string {
+  // Browser requests use Next's same-origin rewrite so host aliases such as
+  // localhost and 127.0.0.1 do not split the session cookie from the app.
+  const baseUrl = typeof window === "undefined" ? getApiBaseUrl() : "";
+  return `${baseUrl}/api/v1${path}`;
 }
 
 export class ApiError extends Error {
@@ -166,7 +260,7 @@ export async function apiRequest<T>(
     if (token) headers["X-CSRF-Token"] = token;
   }
 
-  const response = await fetch(`${getApiBaseUrl()}/api/v1${path}`, {
+  const response = await fetch(getApiUrl(path), {
     method,
     headers,
     credentials: "include",
@@ -253,6 +347,97 @@ export const api = {
 
   getProject: (projectId: string) => apiRequest<Project>(`/projects/${projectId}`),
 
+  getReadinessHistory: (projectId: string) =>
+    apiRequest<ReadinessHistoryResponse>(
+      `/projects/${projectId}/readiness-history`,
+    ),
+
+  getAuditEvents: (projectId: string) =>
+    apiRequest<AuditEventResponse>(`/projects/${projectId}/audit-events`),
+
+  listClientInvitations: (projectId: string) =>
+    apiRequest<{ items: ClientInvitation[] }>(
+      `/projects/${projectId}/client-invitations`,
+    ),
+
+  createClientInvitation: (
+    projectId: string,
+    body: { recipient_email?: string | null; expires_in_days: number },
+  ) =>
+    apiRequest<CreatedClientInvitation>(
+      `/projects/${projectId}/client-invitations`,
+      { method: "POST", body },
+    ),
+
+  revokeClientInvitation: (projectId: string, invitationId: string) =>
+    apiRequest<ClientInvitation>(
+      `/projects/${projectId}/client-invitations/${invitationId}/revoke`,
+      { method: "POST" },
+    ),
+
+  getClientPortal: (token: string) =>
+    apiRequest<ClientPortalData>(`/client-portal/${encodeURIComponent(token)}`),
+
+  submitClientPortalBriefDecision: (
+    token: string,
+    body: {
+      brief_id: string;
+      content_sha256: string;
+      action: "approve" | "request_changes";
+      reason: string;
+    },
+  ) =>
+    apiRequest<{ decision: string; version_id: string; version_number: number }>(
+      `/client-portal/${encodeURIComponent(token)}/brief-decision`,
+      { method: "POST", body },
+    ),
+
+  respondToClientPortalQuestion: (
+    token: string,
+    body: {
+      question_id: string;
+      text: string;
+      response_state: "answered" | "unknown";
+    },
+  ) =>
+    apiRequest<{ received: boolean }>(
+      `/client-portal/${encodeURIComponent(token)}/responses`,
+      { method: "POST", body },
+    ),
+
+  sendClientPortalMessage: (token: string, text: string) =>
+    apiRequest<{ received: boolean }>(
+      `/client-portal/${encodeURIComponent(token)}/messages`,
+      { method: "POST", body: { text } },
+    ),
+
+  listTemplates: () => apiRequest<{ items: { id: string; name: string; description: string | null; project_type: string; categories?: string[]; questions?: string[]; deliverables?: string[]; brief_sections?: string[] }[] }>(`/project-templates`),
+  getTemplate: (id: string) => apiRequest<{ id: string; name: string; description: string | null; project_type: string; categories?: string[]; questions?: string[]; deliverables?: string[]; brief_sections?: string[] }>(`/project-templates/${id}`),
+  createTemplate: (body: Record<string, unknown>) => apiRequest<{ id: string }>(`/project-templates`, { method: "POST", body }),
+  updateTemplate: (id: string, body: Record<string, unknown>) => apiRequest<{ ok: boolean }>(`/project-templates/${id}`, { method: "PATCH", body }),
+  deleteTemplate: (id: string) => apiRequest<{ ok: boolean }>(`/project-templates/${id}`, { method: "DELETE" }),
+  createProjectFromTemplate: (body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/from-template`, { method: "POST", body }),
+
+  listLibrary: () => apiRequest<{ items: { id: string; statement: string; category: string; tags: string[] }[] }>(`/requirement-library`),
+  createLibraryItem: (body: Record<string, unknown>) => apiRequest<{ id: string }>(`/requirement-library`, { method: "POST", body }),
+
+  listMilestones: (projectId: string) => apiRequest<{ items: { id: string; title: string; status: string; due_date: string | null; priority: string }[] }>(`/projects/${projectId}/milestones`),
+  createMilestone: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/milestones`, { method: "POST", body }),
+
+  listRisks: (projectId: string) => apiRequest<{ items: { id: string; title: string; severity: string; status: string; source: string }[] }>(`/projects/${projectId}/risks`),
+  createRisk: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/risks`, { method: "POST", body }),
+
+  listAcceptance: (projectId: string) => apiRequest<{ items: { id: string; statement: string; status: string; source: string; testable: boolean }[] }>(`/projects/${projectId}/acceptance-criteria`),
+  createAcceptance: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/acceptance-criteria`, { method: "POST", body }),
+  generateAcceptance: (projectId: string, body: Record<string, unknown>) => apiRequest<{ ids: string[]; source: string }>(`/projects/${projectId}/acceptance-criteria/generate`, { method: "POST", body }),
+  generateProposal: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/proposals/generate`, { method: "POST", body }),
+
+  listProposals: (projectId: string) => apiRequest<{ items: { id: string; title: string; status: string; version: number }[] }>(`/projects/${projectId}/proposals`),
+  createProposal: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/proposals`, { method: "POST", body }),
+
+  listComments: (projectId: string) => apiRequest<{ items: { id: string; body: string; entity_type: string; entity_id: string; author_id: string | null; created_at: string | null }[] }>(`/projects/${projectId}/comments`),
+  createComment: (projectId: string, body: Record<string, unknown>) => apiRequest<{ id: string }>(`/projects/${projectId}/comments`, { method: "POST", body }),
+
   updateProject: (
     projectId: string,
     body: Partial<{ name: string; client_label: string; description: string; project_type: string }>,
@@ -269,4 +454,54 @@ export const api = {
     body: { raw_text: string; label?: string | null; source_type?: string },
   ) =>
     apiRequest<Source>(`/projects/${projectId}/sources`, { method: "POST", body }),
+
+  uploadSource: async (projectId: string, file: File, label?: string | null): Promise<Source> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (label) formData.append("label", label);
+    const token = csrfToken ?? readCookie("briefready_csrf");
+    const headers: Record<string, string> = {};
+    if (token) headers["X-CSRF-Token"] = token;
+    const response = await fetch(
+      getApiUrl(`/projects/${projectId}/sources/upload`),
+      {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+        cache: "no-store",
+        headers,
+      },
+    );
+    const text = await response.text();
+    let payload: unknown = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+    }
+    if (!response.ok) {
+      const data = (payload ?? {}) as { detail?: string; code?: string; fields?: string[] };
+      throw new ApiError(
+        response.status,
+        data.code ?? "REQUEST_FAILED",
+        data.detail ?? `Request failed with status ${response.status}.`,
+        data.fields ?? [],
+      );
+    }
+    return payload as Source;
+  },
+
+  detectPii: (projectId: string, text: string) =>
+    apiRequest<{ items: { type: string; value: string; start: number; end: number }[]; count: number }>(
+      `/projects/${projectId}/pii/detect`,
+      { method: "POST", body: { text } },
+    ),
+
+  downloadSourceFileUrl: (projectId: string, sourceId: string) =>
+    getApiUrl(`/projects/${projectId}/sources/${sourceId}/file`),
+
+  deleteSourceFile: (projectId: string, sourceId: string) =>
+    apiRequest<void>(`/projects/${projectId}/sources/${sourceId}/file`, { method: "DELETE" }),
 };

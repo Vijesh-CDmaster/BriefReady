@@ -33,19 +33,74 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
 
 
-def _match_requirement(statement: str, candidates: list[str]) -> str | None:
-    """Return the candidate statement that best contains the referenced phrase."""
-    needle = _normalize(statement)
-    if len(needle) < 4:
+SEMANTIC_MATCH_THRESHOLD = 0.75
+
+
+def _embedding_service():
+    try:
+        from app.modules.embeddings import service as _emb
+
+        return _emb.get_embedding_service()
+    except Exception:
         return None
-    best: tuple[int, str] | None = None
-    for cand in candidates:
-        cn = _normalize(cand)
-        if needle in cn:
-            score = len(needle)
-            if best is None or score > best[0]:
-                best = (score, cand)
-    return best[1] if best else None
+
+
+def _match_requirement(statement: str, candidates: list[str]) -> str | None:
+    """Return the candidate statement that best contains the referenced phrase.
+
+    Lexical containment is tried first. When it fails, a conservative
+    semantic-similarity fallback resolves the reference; ``None`` is returned
+    when confidence is insufficient so no incorrect match is fabricated.
+    """
+    needle = _normalize(statement)
+    if len(needle) >= 4:
+        best: tuple[int, str] | None = None
+        for cand in candidates:
+            cn = _normalize(cand)
+            if needle in cn:
+                score = len(needle)
+                if best is None or score > best[0]:
+                    best = (score, cand)
+        if best is not None:
+            return best[1]
+
+    # Semantic fallback.
+    if not statement or not statement.strip():
+        return None
+    viable = [cand for cand in candidates if cand and cand.strip()]
+    if not viable:
+        return None
+    try:
+        from app.modules.embeddings import service as _emb
+
+        service = _embedding_service()
+        if service is None or not service.is_available():
+            return None
+        texts = [statement] + viable
+        vectors = service.embed_texts(texts)
+        if len(vectors) != len(texts):
+            return None
+        base = vectors[0]
+        rest = vectors[1:]
+        best_index: int | None = None
+        best_similarity: float | None = None
+        for idx, vector in enumerate(rest):
+            try:
+                similarity = _emb.EmbeddingService.cosine_similarity(base, vector)
+            except Exception:
+                similarity = 0.0
+            if best_similarity is None or similarity > best_similarity:
+                best_similarity = similarity
+                best_index = idx
+        if (
+            best_index is None
+            or best_similarity is None
+            or best_similarity < SEMANTIC_MATCH_THRESHOLD
+        ):
+            return None
+        return viable[best_index]
+    except Exception:
+        return None
 
 
 def suggest_dependencies(statements: list[str]) -> list[SuggestedDependency]:

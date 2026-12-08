@@ -35,6 +35,7 @@ class ErrorCode:
     UNVERIFIED_REQUIREMENT = "UNVERIFIED_REQUIREMENT"
     INVALID_INPUT = "INVALID_INPUT"
     CSRF_FAILED = "CSRF_FAILED"
+    AI_UNAVAILABLE = "AI_UNAVAILABLE"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -52,26 +53,45 @@ def _payload(code: str, message: str) -> dict[str, str]:
     return {"detail": message, "code": code}
 
 
+def _error_headers(request: Request, extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = dict(extra or {})
+    if request.url.path.startswith("/api/v1/client-portal/"):
+        headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Robots-Tag": "noindex, nofollow",
+            }
+        )
+    return headers
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Install the project-wide error handlers."""
 
     @app.exception_handler(AppError)
-    async def _app_error(_request: Request, exc: AppError) -> JSONResponse:
+    async def _app_error(request: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(
-            status_code=exc.status_code, content=_payload(exc.code, exc.message)
+            status_code=exc.status_code,
+            content=_payload(exc.code, exc.message),
+            headers=_error_headers(request),
         )
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         code = ErrorCode.AUTH_REQUIRED if exc.status_code == 401 else ErrorCode.INVALID_INPUT
         if exc.status_code == 403:
             code = ErrorCode.ACCESS_DENIED
         detail = exc.detail if isinstance(exc.detail, str) else "Request failed."
-        return JSONResponse(status_code=exc.status_code, content=_payload(code, detail))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_payload(code, detail),
+            headers=_error_headers(request, exc.headers),
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         # Only field locations and messages - never the submitted values.
         fields = sorted(
@@ -84,12 +104,14 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content={**_payload(ErrorCode.INVALID_INPUT, message), "fields": fields},
+            headers=_error_headers(request),
         )
 
     @app.exception_handler(Exception)
-    async def _unhandled(_request: Request, exc: Exception) -> JSONResponse:
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled error: %s", type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content=_payload(ErrorCode.INTERNAL_ERROR, "An unexpected error occurred."),
+            headers=_error_headers(request),
         )

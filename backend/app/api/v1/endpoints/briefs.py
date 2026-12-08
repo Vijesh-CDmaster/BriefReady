@@ -7,17 +7,24 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Query, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.deps import AppSettings, CurrentUser, DbSession, require_project_permission
 from app.core.config import Settings
-from app.models import Brief, BriefDecision, BriefVersion, ClientRequest, Project, User
+from app.models import AuditEvent, Brief, BriefDecision, BriefVersion, ClientRequest, Project, ReadinessHistory, User
 from app.models.brief import ClarificationQuestion
 from app.models.enums import SourceType
 from app.models.analysis import AnalysisRun
 from app.modules.analysis.service import run_analysis
-from app.modules.briefs.service import generate_brief, render_csv, render_markdown
+from app.modules.briefs.service import (
+    acknowledge_brief_warning,
+    generate_brief,
+    refresh_validation,
+    render_csv,
+    render_markdown,
+    sanitize_sections,
+)
 from app.modules.analysis.service import record_clarification_reply
 from app.schemas.analysis import ClarificationReplyRequest
 from app.modules.briefs.questions import generate_questions
@@ -95,6 +102,7 @@ def _compare_snapshots(sl: dict[str, Any], sr: dict[str, Any]) -> dict[str, Any]
         "definition_of_done",
         "pending_approvals",
         "deliverables_checklist",
+        "sections",
     ]
     diff: dict[str, Any] = {}
     for f in fields:
@@ -215,7 +223,12 @@ def get_brief(brief_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str
         "definition_of_done": brief.definition_of_done or [],
         "pending_approvals": brief.pending_approvals or [],
         "deliverables_checklist": brief.deliverables_checklist or [],
+        "sections": brief.sections or [],
+        "validation": brief.validation or None,
+        "completeness_score": brief.completeness_score,
+        "generation_meta": brief.generation_meta or {},
         "readiness_score": brief.readiness_score,
+        "readiness_breakdown": brief.readiness_breakdown,
         "status": brief.status,
         "parent_brief_id": str(brief.parent_brief_id) if brief.parent_brief_id else None,
         "stale": stale,
@@ -266,6 +279,7 @@ def update_brief(
         "definition_of_done",
         "pending_approvals",
         "deliverables_checklist",
+        "sections",
     }
     # Brief status changes must go through the dedicated approval workflow
     # (POST /briefs/{id}/approve), which records a BriefDecision. Direct edits
@@ -277,12 +291,79 @@ def update_brief(
             status_code=403,
             detail="Brief status can only be changed via the approval workflow.",
         )
+    if "sections" in payload:
+        from fastapi import HTTPException
+
+        try:
+            brief.sections = sanitize_sections(
+                payload["sections"], previous=brief.sections or []
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     for key, value in payload.items():
-        if key in allowed:
+        if key in allowed and key != "sections":
             setattr(brief, key, value)
+    if brief.sections:
+        # Editing content changes coverage and support; recompute honestly.
+        refresh_validation(db, brief)
     db.commit()
     db.refresh(brief)
     return {"id": str(brief.id)}
+
+
+@router.post("/briefs/{brief_id}/validate")
+def validate_brief_now(
+    brief_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> dict[str, Any]:
+    """Recompute the brief's quality report from current project data."""
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
+    report = refresh_validation(db, brief)
+    db.commit()
+    return report
+
+
+@router.post("/briefs/{brief_id}/warnings/{warning_id}/acknowledge")
+def acknowledge_brief_validation_warning(
+    brief_id: uuid.UUID,
+    warning_id: str,
+    payload: dict[str, Any],
+    db: DbSession,
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """Record that a reviewer consciously accepted one active warning."""
+    brief = db.get(Brief, brief_id)
+    if brief is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=404, detail="Brief not found.")
+    require_project_permission(db, brief.project_id, user, Permission.PROJECT_UPDATE)
+    if brief.status not in ("draft", "rejected"):
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=409,
+            detail="Warnings can only be acknowledged on a draft brief.",
+        )
+    reason = str(payload.get("reason") or "")
+    try:
+        report = acknowledge_brief_warning(
+            db,
+            brief,
+            warning_id=warning_id,
+            reason=reason,
+            user_id=user.id,
+        )
+    except ValueError as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return report
 
 
 @router.post("/briefs/{brief_id}/new-draft", status_code=201)
@@ -295,19 +376,9 @@ def new_draft_from_brief(
 
         raise HTTPException(status_code=404, detail="Brief not found.")
     require_project_permission(db, source.project_id, user, Permission.PROJECT_UPDATE)
-    snap = _snapshot(source)
-    for k in ("id", "created_at", "updated_at", "status", "parent_brief_id", "created_by_id", "workspace_id", "project_id", "analysis_run_id"):
-        snap.pop(k, None)
-    new_brief = Brief(
-        workspace_id=source.workspace_id,
-        project_id=source.project_id,
-        analysis_run_id=source.analysis_run_id,
-        parent_brief_id=source.id,
-        created_by_id=user.id,
-        status="draft",
-        **{k: v for k, v in snap.items() if hasattr(Brief, k)},
-    )
-    db.add(new_brief)
+    from app.modules.briefs.service import clone_brief_as_draft
+
+    new_brief = clone_brief_as_draft(db, source, user.id, reason="New draft from brief")
     db.commit()
     db.refresh(new_brief)
     return {"id": str(new_brief.id), "parent_brief_id": str(source.id)}
@@ -773,3 +844,75 @@ def approve_brief(brief_id: uuid.UUID, payload: dict[str, Any], db: DbSession, u
     db.commit()
     db.refresh(brief)
     return {"status": brief.status, "version_id": str(version_id) if version_id else None, "version_number": version_number}
+
+
+@router.get("/projects/{project_id}/readiness-history")
+def list_readiness_history(project_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict:
+    require_project_permission(db, project_id, user, Permission.PROJECT_READ)
+    rows = list(
+        db.scalars(
+            select(ReadinessHistory)
+            .where(ReadinessHistory.project_id == project_id)
+            .order_by(ReadinessHistory.recorded_at.desc(), ReadinessHistory.id.desc())
+        ).all()
+    )
+    brief_ids = {row.brief_id for row in rows if row.brief_id is not None}
+    version_numbers = {}
+    if brief_ids:
+        version_numbers = dict(
+            db.execute(
+                select(BriefVersion.brief_id, func.max(BriefVersion.version_number))
+                .where(BriefVersion.brief_id.in_(brief_ids))
+                .group_by(BriefVersion.brief_id)
+            ).all()
+        )
+    actor_ids = {row.actor_user_id for row in rows if row.actor_user_id is not None}
+    actor_names = {}
+    if actor_ids:
+        actor_names = {
+            actor.id: actor.display_name
+            for actor in db.scalars(select(User).where(User.id.in_(actor_ids))).all()
+        }
+    return {
+        "items": [
+            {
+                "id": str(r.id),
+                "brief_id": str(r.brief_id) if r.brief_id else None,
+                "brief_version_number": version_numbers.get(r.brief_id),
+                "scope_change_id": str(r.scope_change_id) if r.scope_change_id else None,
+                "previous_score": r.previous_score,
+                "new_score": r.new_score,
+                "previous_breakdown": r.previous_breakdown,
+                "new_breakdown": r.new_breakdown,
+                "trigger": r.trigger,
+                "system_generated": r.system_generated,
+                "actor_user_id": str(r.actor_user_id) if r.actor_user_id else None,
+                "actor_display_name": actor_names.get(r.actor_user_id),
+                "recorded_at": r.recorded_at.isoformat() if r.recorded_at else None,
+                "explanation": r.explanation,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.get("/projects/{project_id}/audit-events")
+def list_audit_events(project_id: uuid.UUID, db: DbSession, user: CurrentUser) -> dict:
+    require_project_permission(db, project_id, user, Permission.PROJECT_READ)
+    rows = list(db.scalars(select(AuditEvent).where(AuditEvent.project_id == project_id).order_by(AuditEvent.created_at.desc())).all())
+    return {
+        "items": [
+            {
+                "id": str(r.id),
+                "entity_type": r.entity_type,
+                "entity_id": str(r.entity_id),
+                "action": r.action,
+                "actor_user_id": str(r.actor_user_id) if r.actor_user_id else None,
+                "old_value": r.old_value,
+                "new_value": r.new_value,
+                "reason": r.reason,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+    }

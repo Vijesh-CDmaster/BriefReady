@@ -15,6 +15,7 @@ class AnalysisRequest(BaseModel):
 
     source_id: uuid.UUID
     use_ai: bool = True
+    redactions: list[dict] | None = None
 
 
 class EvidenceResponse(BaseModel):

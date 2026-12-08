@@ -32,10 +32,15 @@ class SourceResponse(BaseModel):
     label: str | None
     raw_content: str
     content_sha256: str
+    source_metadata: dict | None = None
     pii_redacted: bool
     received_at: datetime
     created_at: datetime
     deleted_at: datetime | None
+    file_name: str | None = None
+    file_size: int | None = None
+    file_content_type: str | None = None
+    file_sha256: str | None = None
 
 
 class SourceListResponse(BaseModel):

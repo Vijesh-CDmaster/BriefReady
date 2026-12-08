@@ -1,0 +1,1 @@
+We need a modern bakery website with online payment. Delivery by March. The system must support card payments.

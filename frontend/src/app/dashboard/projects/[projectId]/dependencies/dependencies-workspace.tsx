@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { listAnalyses, type Requirement } from "@/lib/analysis";
 import * as depApi from "@/lib/dependencies";
+import DependencyGraphView from "./dependency-graph";
 import type { Dependency, DependencyGraph } from "@/lib/dependencies";
 
 export default function DependenciesWorkspace({ projectId }: { projectId: string }) {
@@ -323,6 +324,16 @@ export default function DependenciesWorkspace({ projectId }: { projectId: string
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Dependency graph</CardTitle>
+          <CardDescription>Visual map of requirement dependencies.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <DependencyGraphView requirements={requirements} dependencies={deps} />
+        </CardContent>
+      </Card>
+
       {graph && graph.blocked_requirements.length > 0 ? (
         <Card>
           <CardHeader>
@@ -330,7 +341,7 @@ export default function DependenciesWorkspace({ projectId }: { projectId: string
           </CardHeader>
           <CardContent>
             <ul className="list-disc pl-5 text-sm">
-              {graph.blocked_requirements.map((id) => (
+              {graph.blocked_requirements.map((id: string) => (
                 <li key={id}>{reqMap.get(id)?.statement?.slice(0, 80) ?? id}</li>
               ))}
             </ul>

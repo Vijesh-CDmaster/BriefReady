@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.core.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, SESSION_COOKIE_NAME
-from app.models import AuditEvent, ClientRequest
+from app.core.security import hash_session_token
+from app.models import AuditEvent, AuthSession, ClientRequest
 
 
 def _register(client: TestClient, email: str = "owner@example.com") -> dict:
@@ -222,3 +226,72 @@ def test_logout_revokes_session(api_client: TestClient) -> None:
 
     api_client.cookies.clear()
     assert api_client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_invalid_and_expired_sessions_are_rejected(
+    api_client: TestClient, db: Session
+) -> None:
+    _register(api_client)
+    session_cookie = api_client.cookies.get(SESSION_COOKIE_NAME)
+    assert session_cookie
+
+    api_client.cookies.set(SESSION_COOKIE_NAME, "invalid-session-token")
+    assert api_client.get("/api/v1/auth/me").status_code == 401
+
+    api_client.cookies.set(SESSION_COOKIE_NAME, session_cookie)
+    session = db.scalar(
+        select(AuthSession).where(
+            AuthSession.token_hash == hash_session_token(session_cookie)
+        )
+    )
+    assert session is not None
+    session.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.flush()
+    assert api_client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_login_rotates_the_session_cookie(api_client: TestClient) -> None:
+    _register(api_client)
+    original_cookie = api_client.cookies.get(SESSION_COOKIE_NAME)
+    assert original_cookie
+
+    api_client.cookies.clear()
+    response = api_client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@example.com", "password": "correct horse battery"},
+    )
+    assert response.status_code == 200
+    rotated_cookie = api_client.cookies.get(SESSION_COOKIE_NAME)
+
+    assert rotated_cookie
+    assert rotated_cookie != original_cookie
+
+
+def test_production_auth_cookies_are_secure() -> None:
+    from starlette.responses import Response
+
+    from app.api.v1.endpoints.auth import _set_csrf_cookie, _set_session_cookie
+
+    settings = Settings(
+        app_env="production",
+        database_url=None,
+        security_secret_key=SecretStr("test-secret-key-with-enough-entropy"),
+    )
+    response = Response()
+    _set_session_cookie(response, settings, "session-value", 3600)
+    _set_csrf_cookie(response, settings, "csrf-value")
+    cookies = response.headers.getlist("set-cookie")
+
+    session_cookie = next(
+        cookie for cookie in cookies if cookie.startswith(f"{SESSION_COOKIE_NAME}=")
+    )
+    csrf_cookie = next(
+        cookie for cookie in cookies if cookie.startswith(f"{CSRF_COOKIE_NAME}=")
+    )
+    assert "HttpOnly" in session_cookie
+    assert "Secure" in session_cookie
+    assert "SameSite=lax" in session_cookie
+    assert "Path=/" in session_cookie
+    assert "Domain=" not in session_cookie
+    assert "Secure" in csrf_cookie
+    assert "HttpOnly" not in csrf_cookie

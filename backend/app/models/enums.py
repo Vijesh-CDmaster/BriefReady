@@ -23,6 +23,8 @@ class ProjectMode(StrEnum):
     BOOK = "book"
     BRAND = "brand"
     AI_ML = "ai_ml"
+    AI = "ai"
+    ML = "ml"
     OTHER = "other"
 
 
@@ -39,6 +41,8 @@ class ProjectType(StrEnum):
     BOOK = "book"
     BRAND = "brand"
     AI_ML = "ai_ml"
+    AI = "ai"
+    ML = "ml"
 
 
 class ModeSource(StrEnum):
@@ -69,6 +73,8 @@ MODE_BY_TYPE: dict[ProjectType, ProjectMode] = {
     ProjectType.BOOK: ProjectMode.BOOK,
     ProjectType.BRAND: ProjectMode.BRAND,
     ProjectType.AI_ML: ProjectMode.AI_ML,
+    ProjectType.AI: ProjectMode.AI,
+    ProjectType.ML: ProjectMode.ML,
 }
 
 

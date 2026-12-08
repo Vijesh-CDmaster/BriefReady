@@ -19,5 +19,25 @@ def redact_pii(text: str) -> str:
     return result
 
 
+def redact_spans(text: str, spans: list[tuple[int, int]], placeholder: str = "[REDACTED]") -> str:
+    """Redact the given character-offset spans (applied in reverse order)."""
+    if not spans:
+        return text
+    # sort and merge
+    ordered = sorted(spans)
+    result = list(text)
+    # build output by slicing
+    out: list[str] = []
+    cursor = 0
+    for start, end in ordered:
+        if start < cursor:
+            continue
+        out.append(text[cursor:start])
+        out.append(placeholder)
+        cursor = max(cursor, end)
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def contains_pii(text: str) -> bool:
     return bool(_EMAIL.search(text) or _PHONE.search(text))

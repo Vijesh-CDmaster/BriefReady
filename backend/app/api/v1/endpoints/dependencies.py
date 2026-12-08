@@ -76,6 +76,25 @@ def create_dependency(
         project_id=project.id,
         new_value={"type": dep.dependency_type, "status": dep.status},
     )
+    from app.modules.changes import service as change_service
+
+    change_service.record_change(
+        db,
+        project_id=project.id,
+        workspace_id=project.workspace_id,
+        change_type="addition",
+        entity_type="dependency",
+        entity_id=dep.id,
+        new_value={
+            "source": str(dep.source_requirement_id),
+            "target": str(dep.target_requirement_id),
+            "dependency_type": dep.dependency_type,
+            "status": dep.status,
+        },
+        reason="Dependency created",
+        source_request_id=dep.source_request_id,
+        author_user_id=user.id,
+    )
     db.commit()
     return dep
 
@@ -120,6 +139,11 @@ def update_dependency(
     dep = _get_dep_or_404(db, dependency_id)
     project = _project(db, dep.project_id)
     require_project_permission(db, dep.project_id, user, Permission.PROJECT_UPDATE)
+    before = {
+        "dependency_type": dep.dependency_type,
+        "status": dep.status,
+        "explanation": dep.explanation,
+    }
     try:
         dep_service.update_dependency(
             db,
@@ -130,6 +154,29 @@ def update_dependency(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    from app.modules.changes import service as change_service
+
+    after = {
+        "dependency_type": dep.dependency_type,
+        "status": dep.status,
+        "explanation": dep.explanation,
+    }
+    changed = {key: value for key, value in after.items() if before.get(key) != value}
+    if changed:
+        change_service.record_change(
+            db,
+            project_id=project.id,
+            workspace_id=project.workspace_id,
+            change_type="modification",
+            entity_type="dependency",
+            entity_id=dep.id,
+            field_name=",".join(sorted(changed))[:60],
+            previous_value={key: before[key] for key in changed},
+            new_value=changed,
+            reason="Dependency updated",
+            source_request_id=dep.source_request_id,
+            author_user_id=user.id,
+        )
     from app.modules.audit.service import record_event
 
     record_event(
@@ -247,6 +294,26 @@ def delete_dependency(dependency_id: uuid.UUID, db: DbSession, user: CurrentUser
         actor_user_id=user.id,
         project_id=project.id,
         old_value={"type": dep.dependency_type, "status": dep.status},
+    )
+    from app.modules.changes import service as change_service
+
+    change_service.record_change(
+        db,
+        project_id=project.id,
+        workspace_id=project.workspace_id,
+        change_type="removal",
+        entity_type="dependency",
+        entity_id=dep.id,
+        previous_value={
+            "source": str(dep.source_requirement_id),
+            "target": str(dep.target_requirement_id),
+            "dependency_type": dep.dependency_type,
+            "status": dep.status,
+        },
+        new_value={"deleted": True},
+        reason="Dependency deleted",
+        source_request_id=dep.source_request_id,
+        author_user_id=user.id,
     )
     dep_service.delete_dependency(db, dep)
     db.commit()

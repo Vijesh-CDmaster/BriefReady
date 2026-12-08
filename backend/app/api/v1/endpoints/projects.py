@@ -212,6 +212,21 @@ def update_project(
 
     if new_value:
         project.updated_at = datetime.now(timezone.utc)
+        from app.modules.changes import service as change_service
+
+        change_service.record_change(
+            db,
+            project_id=project.id,
+            workspace_id=project.workspace_id,
+            change_type="modification",
+            entity_type="project",
+            entity_id=project.id,
+            field_name=",".join(sorted(new_value))[:60],
+            previous_value={key: old_value.get(key) for key in new_value},
+            new_value=dict(new_value),
+            reason="Project details edited",
+            author_user_id=user.id,
+        )
         record_event(
             db,
             workspace_id=project.workspace_id,

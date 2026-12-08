@@ -50,6 +50,73 @@ from app.modules.audit.service import record_event
 
 AI_FALLBACK_NOTICE = "Limited analysis mode: AI extraction unavailable."
 
+#: Cosine-similarity threshold above which two requirement statements are
+#: treated as paraphrased duplicates. Conservative on purpose: distinct
+#: requirements (e.g. "login" vs "registration") must stay separate.
+SEMANTIC_DEDUP_THRESHOLD = 0.90
+
+
+def _embedding_service():
+    """Return the shared embedding service, or ``None`` when unavailable."""
+    try:
+        from app.modules.embeddings import service as _emb
+
+        return _emb.get_embedding_service()
+    except Exception:
+        return None
+
+
+def _semantic_dedup_requirements(
+    candidates: list["RequirementCandidate"],
+) -> list["RequirementCandidate"]:
+    """Drop paraphrased duplicate requirements, keeping the longer one.
+
+    Exact deduplication is assumed to have run already. This pass is optional:
+    when the embedding model is unavailable or any error occurs, the input is
+    returned unchanged so rules-based behaviour is preserved.
+    """
+    if len(candidates) < 2:
+        return list(candidates)
+
+    try:
+        from app.modules.embeddings import service as _emb
+
+        service = _embedding_service()
+        if service is None or not service.is_available():
+            return list(candidates)
+
+        statements = [c.statement for c in candidates]
+        vectors = service.embed_texts(statements)
+        if len(vectors) != len(candidates):
+            return list(candidates)
+    except Exception:
+        return list(candidates)
+
+    survivors: list[tuple["RequirementCandidate", list[float]]] = []
+    for candidate, vector in zip(candidates, vectors):
+        match_index: int | None = None
+        for idx, (_existing_candidate, existing_vector) in enumerate(survivors):
+            try:
+                similarity = _emb.EmbeddingService.cosine_similarity(
+                    vector, existing_vector
+                )
+            except Exception:
+                similarity = 0.0
+            if similarity >= SEMANTIC_DEDUP_THRESHOLD:
+                match_index = idx
+                break
+
+        if match_index is None:
+            survivors.append((candidate, vector))
+            continue
+
+        # Keep the longer, more specific statement.
+        existing_candidate, existing_vector = survivors[match_index]
+        if len(candidate.statement) > len(existing_candidate.statement):
+            survivors[match_index] = (candidate, vector)
+
+    return [candidate for candidate, _ in survivors]
+
 #: Statuses a human may set by hand. ``missing`` is reserved for gap analysis
 #: and ``approved`` belongs to the brief approval workflow (Milestone 7).
 HUMAN_EDITABLE_STATUSES: frozenset[str] = frozenset(
@@ -125,6 +192,7 @@ def run_analysis(
     user: User,
     settings: Settings,
     use_ai: bool = True,
+    redactions: list[tuple[int, int]] | None = None,
 ) -> AnalysisRun:
     """Run one extraction pass and persist the verified requirements."""
     started = time.monotonic()
@@ -148,9 +216,15 @@ def run_analysis(
     if use_ai and is_configured(settings):
         from app.core.redaction import contains_pii, redact_pii
 
-        redacted = redact_pii(source.raw_content)
-        if redacted != source.raw_content:
+        if redactions:
+            from app.core.redaction import redact_spans
+
+            redacted = redact_spans(source.raw_content, redactions)
             source.pii_redacted = True
+        else:
+            redacted = redact_pii(source.raw_content)
+            if redacted != source.raw_content:
+                source.pii_redacted = True
         try:
             ai_result = _candidates_from_ai(
                 source, project, settings, source_text=redacted
@@ -169,13 +243,25 @@ def run_analysis(
     if engine != AnalysisEngine.AI.value:
         candidates = extract_requirements(source.raw_content, project.project_type)
 
+    # First pass: exact normalized deduplication (rules-based, unchanged).
+    exact_unique: list[RequirementCandidate] = []
     seen: set[str] = set()
-    created = 0
     for candidate in candidates:
         key = " ".join(candidate.statement.lower().split())
         if not key or key in seen:
             continue
         seen.add(key)
+        exact_unique.append(candidate)
+
+    # Second pass: semantic deduplication of paraphrased duplicates.
+    # Optional and gated on model availability; never weakens exact dedup.
+    deduped_candidates = _semantic_dedup_requirements(exact_unique)
+
+    created = 0
+    for candidate in deduped_candidates:
+        key = " ".join(candidate.statement.lower().split())
+        if not key:
+            continue
 
         check = verify_quote(source.raw_content, candidate.quote)
         target_status = classify_status(

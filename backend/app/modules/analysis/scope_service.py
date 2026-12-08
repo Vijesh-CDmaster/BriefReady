@@ -45,14 +45,26 @@ def _priority_to_severity(priority: str) -> str:
     )
 
 
+SEMANTIC_LINK_THRESHOLD = 0.75
+
+
+def _embedding_service():
+    try:
+        from app.modules.embeddings import service as _emb
+
+        return _emb.get_embedding_service()
+    except Exception:
+        return None
+
+
 def _link_requirement(
     db: Session, project_id: uuid.UUID, quote: str | None
 ) -> uuid.UUID | None:
     """Best-effort link to a requirement whose statement overlaps the finding.
 
-    Only links when the finding's quote sentence is a substring of a
-    requirement statement (or vice versa). Returns None otherwise so we never
-    fabricate a relationship.
+    Substring containment is tried first (rules-based). When that fails, a
+    conservative semantic-similarity fallback is used, and ``None`` is returned
+    when confidence is insufficient so no relationship is fabricated.
     """
     if not quote:
         return None
@@ -62,11 +74,47 @@ def _link_requirement(
     requirements = db.scalars(
         select(Requirement).where(Requirement.project_id == project_id)
     ).all()
+    # Lexical first pass.
     for req in requirements:
         stmt = (req.statement or "").lower()
         if lowered in stmt or stmt in lowered:
             return req.id
-    return None
+
+    # Semantic fallback.
+    candidates = [req for req in requirements if (req.statement or "").strip()]
+    if not candidates:
+        return None
+    try:
+        from app.modules.embeddings import service as _emb
+
+        service = _embedding_service()
+        if service is None or not service.is_available():
+            return None
+        texts = [quote.strip()] + [req.statement.strip() for req in candidates]
+        vectors = service.embed_texts(texts)
+        if len(vectors) != len(texts):
+            return None
+        base = vectors[0]
+        rest = vectors[1:]
+        best_index: int | None = None
+        best_similarity: float | None = None
+        for idx, vector in enumerate(rest):
+            try:
+                similarity = _emb.EmbeddingService.cosine_similarity(base, vector)
+            except Exception:
+                similarity = 0.0
+            if best_similarity is None or similarity > best_similarity:
+                best_similarity = similarity
+                best_index = idx
+        if (
+            best_index is None
+            or best_similarity is None
+            or best_similarity < SEMANTIC_LINK_THRESHOLD
+        ):
+            return None
+        return candidates[best_index].id
+    except Exception:
+        return None
 
 
 def detect_and_store(
@@ -151,6 +199,8 @@ def detect_and_store(
             # Keep the finding current but never undo a human decision.
             finding.priority = priority
             finding.detail = detail
+            if extra is not None:
+                finding.extra = extra
             if finding.status == "open":
                 finding.severity = severity or _priority_to_severity(priority)
                 finding.ambiguity_category = ambiguity_category
@@ -191,7 +241,11 @@ def detect_and_store(
             title=f"Missing decision: {gap.title}",
             detail=gap.why_it_matters,
             priority=gap_priority,
-            extra={"decision_key": gap.key, "project_type": project.project_type},
+            extra={
+                "decision_key": gap.key,
+                "project_type": project.project_type,
+                "question": gap.question,
+            },
             ambiguity_category=gap_category,
             importance=gap.importance,
         )
@@ -217,6 +271,28 @@ def detect_and_store(
             requirement_id=first_rid,
             related_requirement_id=second_rid,
             conflict_category=cat,
+        )
+
+    for index, quality in enumerate(getattr(report, "quality", []) or []):
+        quote = quality.payload.get("quote") if isinstance(quality.payload, dict) else None
+        char_start = quality.payload.get("char_start") if isinstance(quality.payload, dict) else None
+        char_end = quality.payload.get("char_end") if isinstance(quality.payload, dict) else None
+        requirement_statement = quality.payload.get("requirement") if isinstance(quality.payload, dict) else None
+        rid = _link_requirement(
+            db, project.id, requirement_statement if isinstance(requirement_statement, str) else quote
+        )
+        upsert(
+            kind="quality",
+            key=f"{quality.category}:{index}:{(requirement_statement or '')[:40]}",
+            title=f"Quality: {quality.category or 'requirement'}",
+            detail=quality.payload.get("reason", quality.summary) if isinstance(quality.payload, dict) else quality.summary,
+            priority="medium",
+            quote=quote if isinstance(quote, str) else None,
+            char_start=char_start if isinstance(char_start, int) else None,
+            char_end=char_end if isinstance(char_end, int) else None,
+            extra=quality.payload if isinstance(quality.payload, dict) else {},
+            severity=quality.severity,
+            requirement_id=rid,
         )
 
     db.flush()

@@ -95,6 +95,24 @@ def test_token_for_another_session_is_rejected() -> None:
     assert response.status_code == 403
 
 
+def test_cross_origin_unsafe_request_is_rejected_even_with_a_valid_token() -> None:
+    settings = _settings()
+    with _client(settings) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, "session-a")
+        token = issue_csrf_token(settings, session_token="session-a")
+        client.cookies.set(CSRF_COOKIE_NAME, token)
+        response = client.post(
+            "/test-mutate",
+            headers={
+                CSRF_HEADER_NAME: token,
+                "Origin": "https://attacker.example",
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Cross-origin unsafe request rejected."
+
+
 def test_unauthenticated_and_safe_requests_are_not_blocked() -> None:
     with _client() as client:
         assert client.post("/test-mutate").status_code == 200

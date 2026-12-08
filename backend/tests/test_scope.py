@@ -63,6 +63,76 @@ def test_missing_deadline_and_budget_are_always_reported() -> None:
         assert gap.why_it_matters.strip()
 
 
+def test_mode_schemas_include_actionable_questions() -> None:
+    project_types = (
+        "website",
+        "landing_page",
+        "mobile_app",
+        "saas",
+        "ecommerce",
+        "api",
+        "automation",
+        "book",
+        "brand",
+        "ai_ml",
+        "general",
+    )
+    for project_type in project_types:
+        gaps = detect_gaps("A new project.", project_type, [])
+        assert gaps
+        assert all(gap.why_it_matters.strip() for gap in gaps)
+        assert all(gap.question and gap.question.endswith("?") for gap in gaps)
+
+    book_gaps = {gap.key for gap in detect_gaps("A new project.", "book", [])}
+    assert {"readers", "reader_outcome", "genre", "research", "distribution"} <= book_gaps
+
+    brand_gaps = {gap.key for gap in detect_gaps("A new project.", "brand", [])}
+    assert {"brand_personality", "logo_type", "colour_palette", "typography", "usage"} <= brand_gaps
+
+    ai_gaps = {gap.key for gap in detect_gaps("A new project.", "ai_ml", [])}
+    assert {"task", "data", "labels", "metrics", "thresholds", "privacy", "deployment"} <= ai_gaps
+
+
+def test_gap_coverage_requires_specific_decision_evidence() -> None:
+    logo_gaps = {gap.key for gap in detect_gaps("We need a logo.", "brand", [])}
+    assert "logo_type" in logo_gaps
+
+    wordmark_gaps = {
+        gap.key for gap in detect_gaps("We need a wordmark logo.", "brand", [])
+    }
+    assert "logo_type" not in wordmark_gaps
+
+    vague_ai_gaps = {gap.key for gap in detect_gaps("Build an AI model.", "ai_ml", [])}
+    assert "task" in vague_ai_gaps
+    defined_ai_gaps = {
+        gap.key
+        for gap in detect_gaps("Build an AI model for classification.", "ai_ml", [])
+    }
+    assert "task" not in defined_ai_gaps
+
+    undecided_payment_gaps = {
+        gap.key
+        for gap in detect_gaps(
+            "We have not selected a payment provider.", "ecommerce", []
+        )
+    }
+    assert "payments" in undecided_payment_gaps
+
+
+def test_asap_is_not_a_concrete_deadline_and_budget_needs_an_amount() -> None:
+    vague = {gap.key for gap in detect_gaps("Launch ASAP; discuss the budget later.", "general", [])}
+    assert {"deadline", "budget"} <= vague
+
+    specified = {
+        gap.key
+        for gap in detect_gaps(
+            "Launch within 3 weeks. The budget is $5,000.", "general", []
+        )
+    }
+    assert "deadline" not in specified
+    assert "budget" not in specified
+
+
 def test_conflicting_dates_are_preserved_not_resolved() -> None:
     conflicts = detect_conflicts(TEXT)
 

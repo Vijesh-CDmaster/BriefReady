@@ -71,6 +71,10 @@ def validate_csrf_request(request: Request, settings: Settings | None = None) ->
         return
 
     resolved = settings or get_settings()
+    origin = request.headers.get("origin")
+    if origin and origin not in resolved.cors_origin_list:
+        raise CSRFError("Cross-origin unsafe request rejected.")
+
     session_token = request.cookies.get(SESSION_COOKIE_NAME)
     if not session_token:
         # Not cookie-authenticated: CSRF does not apply.
