@@ -335,6 +335,7 @@ export default function ProjectPage() {
             <CardContent className="space-y-2">
               <Input
                 type="file"
+                aria-label="Upload document"
                 accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
                 onChange={(event) => void handleUpload(event)}
                 disabled={uploading}

@@ -1059,6 +1059,7 @@ export default function AnalysisWorkspace({
                   />
                   <select
                     value={clarifyPriority}
+                    aria-label="Clarification priority"
                     onChange={(e) => setClarifyPriority(e.target.value)}
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
                   >
@@ -1080,6 +1081,7 @@ export default function AnalysisWorkspace({
                   />
                   <select
                     value={convertSourceId}
+                    aria-label="Conversion source"
                     onChange={(e) => setConvertSourceId(e.target.value)}
                     className="h-8 rounded-lg border border-input bg-background px-2 text-xs"
                   >
