@@ -90,6 +90,24 @@ Inspect the live database before/after migrating:
 and hard deletes, and the initial migration installs a PostgreSQL trigger that
 rejects the same operations for SQL issued outside the ORM.
 
+## Demo Account (development only)
+
+Create a ready-to-use login for demos and reviews:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m scripts.create_demo_user
+```
+
+| Field | Value |
+| --- | --- |
+| Email | `demo@briefready.studio` |
+| Password | `DemoPass123!` |
+
+The script is safe to run again: it keeps an existing account and changes
+nothing. Add `--reset-password` to set the demo password again. These
+credentials are for local development only; never seed them in production.
+
 ## Running Tests
 
 ```powershell

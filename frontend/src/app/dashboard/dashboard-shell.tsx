@@ -183,29 +183,32 @@ export default function DashboardShell({ children }: { children: React.ReactNode
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border bg-[var(--surface-glass)] px-4 backdrop-blur-[var(--blur-glass)] sm:px-6">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <Button
               type="button"
               variant="outline"
               size="icon-sm"
-              className="md:hidden"
+              className="shrink-0 md:hidden"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
             >
               <Menu className="size-4" aria-hidden="true" />
             </Button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-sm font-medium">
                 {session.workspace.name}
               </span>
-              <Badge variant="secondary" className="hidden capitalize sm:inline-flex">
+              <Badge
+                variant="secondary"
+                className="hidden shrink-0 capitalize sm:inline-flex"
+              >
                 {session.workspace.role}
               </Badge>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <CommandPalette
               projects={projects}
               onSignOut={() => void signOut()}

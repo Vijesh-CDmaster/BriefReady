@@ -63,13 +63,13 @@ export function CommandPalette({
         variant="outline"
         size="sm"
         onClick={() => setOpen(true)}
-        className="hidden h-8 w-56 justify-between text-xs text-muted-foreground sm:inline-flex"
+        className="hidden h-8 w-56 shrink-0 justify-between gap-2 text-xs text-muted-foreground lg:inline-flex"
       >
-        <span className="flex items-center gap-2">
-          <Search className="size-3.5" aria-hidden="true" />
-          Jump to project or action…
+        <span className="flex min-w-0 items-center gap-2">
+          <Search className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">Jump to project or action…</span>
         </span>
-        <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+        <kbd className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap">
           Ctrl K
         </kbd>
       </Button>
@@ -80,7 +80,7 @@ export function CommandPalette({
         size="icon-sm"
         onClick={() => setOpen(true)}
         aria-label="Open command palette"
-        className="sm:hidden"
+        className="shrink-0 lg:hidden"
       >
         <Search className="size-4" aria-hidden="true" />
       </Button>
