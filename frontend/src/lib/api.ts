@@ -211,6 +211,14 @@ function getApiUrl(path: string): string {
   return `${baseUrl}/api/v1${path}`;
 }
 
+/**
+ * Shown when a 5xx response carries no JSON body. The Next.js dev server
+ * answers like this when the API it proxies to is not running, so the user is
+ * told what to start instead of seeing a bare status code.
+ */
+export const API_UNREACHABLE_MESSAGE =
+  "The API server did not respond. Start the backend on 127.0.0.1:8000 and try again.";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -292,7 +300,10 @@ export async function apiRequest<T>(
     throw new ApiError(
       response.status,
       data.code ?? "REQUEST_FAILED",
-      data.detail ?? `Request failed with status ${response.status}.`,
+      data.detail ??
+        (payload === null && response.status >= 500
+          ? API_UNREACHABLE_MESSAGE
+          : `Request failed with status ${response.status}.`),
       data.fields ?? [],
     );
   }
@@ -486,7 +497,10 @@ export const api = {
       throw new ApiError(
         response.status,
         data.code ?? "REQUEST_FAILED",
-        data.detail ?? `Request failed with status ${response.status}.`,
+        data.detail ??
+          (payload === null && response.status >= 500
+            ? API_UNREACHABLE_MESSAGE
+            : `Request failed with status ${response.status}.`),
         data.fields ?? [],
       );
     }
