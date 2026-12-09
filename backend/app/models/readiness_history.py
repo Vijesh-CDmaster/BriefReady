@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, UniqueConstraint, Uuid, event, func
+from sqlalchemy import DateTime, ForeignKey, Index, Text, UniqueConstraint, Uuid, event, func
 from sqlalchemy import JSON
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -37,7 +37,7 @@ class ReadinessHistory(Base, TimestampMixin):
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     system_generated: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="false")
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    explanation: Mapped[str | None] = mapped_column(nullable=True)
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ReadinessHistoryImmutableError(RuntimeError):

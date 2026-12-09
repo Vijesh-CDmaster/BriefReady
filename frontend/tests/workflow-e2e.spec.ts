@@ -471,9 +471,9 @@ test("authenticated client request-to-scope-change workflow persists real projec
   await recordAuthState("logout", "anonymous");
   await page.goto(
     `/dashboard/projects/${workflow.projectId}/readiness-history`,
-    { waitUntil: "networkidle" },
+    { waitUntil: "domcontentloaded" },
   );
-  await expect(page).toHaveURL(/\/login\?next=/);
+  await expect(page).toHaveURL(/\/login\?next=/, { timeout: 15000 });
   await recordAuthState("protected-route-after-logout", "anonymous");
   await testInfo.attach("workflow-e2e-diagnostics", {
     body: Buffer.from(

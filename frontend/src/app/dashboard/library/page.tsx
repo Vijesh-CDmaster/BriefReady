@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,11 +13,11 @@ export default function LibraryPage() {
   const [statement, setStatement] = useState("");
   const [items, setItems] = useState<{ id: string; statement: string }[]>([]);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!session) return;
     setItems((await api.listLibrary()).items);
-  };
-  useEffect(() => { void (async () => { await load(); })(); }, [session]);
+  }, [session]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
 
   const create = async () => {
     if (!statement.trim()) return;

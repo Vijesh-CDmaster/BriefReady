@@ -85,7 +85,7 @@ export default function ReadinessHistoryPanel({
 
   if (loading) {
     return (
-      <div className="space-y-4" aria-label="Loading readiness history">
+      <div className="space-y-4" role="status" aria-label="Loading readiness history">
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-40 w-full rounded-xl" />
         <Skeleton className="h-40 w-full rounded-xl" />

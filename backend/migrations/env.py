@@ -5,7 +5,7 @@ from __future__ import annotations
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import JSON, engine_from_config, pool
 
 from app.core.config import get_settings
 from app.db.base import Base
@@ -28,6 +28,20 @@ if not settings.database_url:
 config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
+
+
+def compare_server_default(
+    _context,
+    inspected_column,
+    metadata_column,
+    _rendered_inspected_default,
+    _metadata_default,
+    _rendered_metadata_default,
+):
+    """Avoid PostgreSQL equality checks on JSON defaults, which have no `=` operator."""
+    if isinstance(inspected_column.type, JSON) and isinstance(metadata_column.type, JSON):
+        return False
+    return None
 
 
 def run_migrations_offline() -> None:
@@ -56,7 +70,7 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
-            compare_server_default=True,
+            compare_server_default=compare_server_default,
             include_schemas=False,
         )
         with context.begin_transaction():

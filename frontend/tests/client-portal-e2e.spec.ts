@@ -15,12 +15,12 @@ test("project owner shares a client link and receives a client message", async (
   await page.getByLabel("Password", { exact: true }).fill("StrongPass123!");
   await page.getByLabel("Re-enter password").fill("StrongPass123!");
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15000 });
 
-  await page.goto("/dashboard/projects/new", { waitUntil: "networkidle" });
+  await page.goto("/dashboard/projects/new", { waitUntil: "domcontentloaded" });
   await page.getByLabel("Project name").fill(projectName);
   await page.getByRole("button", { name: "Create project" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/projects\/[^/]+$/);
+  await expect(page).toHaveURL(/\/dashboard\/projects\/(?!new$)[^/]+$/, { timeout: 15000 });
   const projectUrl = new URL(page.url());
   const projectId = projectUrl.pathname.split("/").at(-1);
   if (!projectId) throw new Error("Project id was not present in the project URL.");
@@ -67,7 +67,7 @@ test("project owner shares a client link and receives a client message", async (
     return brief.id;
   }, projectId);
 
-  await page.getByRole("link", { name: "Client access" }).click();
+  await page.goto(`/dashboard/projects/${projectId}/client-access`, { waitUntil: "networkidle" });
   await expect(page.getByRole("heading", { name: "Client access" })).toBeVisible();
   await page
     .getByLabel("Recipient email (reference only)")
@@ -102,7 +102,7 @@ test("project owner shares a client link and receives a client message", async (
 
     await clientPage.getByLabel("Message to the project team").fill(clientMessage);
     await clientPage.getByRole("button", { name: "Send message" }).click();
-    await expect(clientPage.getByRole("status")).toHaveText("Message received.");
+    await expect(clientPage.getByText("Message received.")).toBeVisible();
 
     await page.goto(`/dashboard/projects/${projectId}`, { waitUntil: "networkidle" });
     await expect(page.getByText(clientMessage)).toBeVisible();

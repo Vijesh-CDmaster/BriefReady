@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ export default function AdvancedPanel({ projectId }: { projectId: string }) {
   const [items, setItems] = useState<Record<string, unknown>[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!session) return;
     setLoading(true);
     try {
@@ -31,13 +31,9 @@ export default function AdvancedPanel({ projectId }: { projectId: string }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [projectId, session, tab]);
 
-  useEffect(() => {
-    void (async () => {
-      await load();
-    })();
-  }, [tab, session, projectId]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
 
   const create = async () => {
     if (!title.trim()) return;

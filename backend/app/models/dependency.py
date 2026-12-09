@@ -106,6 +106,7 @@ class RequirementDependency(TimestampMixin, Base):
     source_request_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("client_requests.id", ondelete="SET NULL"), nullable=True
     )
+    fingerprint: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -30,11 +30,11 @@ export default function TemplatesPage() {
   const [items, setItems] = useState<Template[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!session) return;
     setItems((await api.listTemplates()).items as Template[]);
-  };
-  useEffect(() => { void (async () => { await load(); })(); }, [session]);
+  }, [session]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
 
   const split = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
 

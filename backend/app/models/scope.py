@@ -152,7 +152,7 @@ class ScopeFinding(Base, TimestampMixin):
     extra: Mapped[dict | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"), nullable=True
     )
-    status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="open", server_default="open")
     resolution_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

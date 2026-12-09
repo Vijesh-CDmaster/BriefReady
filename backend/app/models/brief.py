@@ -28,6 +28,7 @@ class Brief(Base, TimestampMixin):
     __tablename__ = "briefs"
     __table_args__ = (
         Index("ix_briefs_project_id", "project_id"),
+        Index("ix_briefs_parent_brief_id", "parent_brief_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -106,6 +107,7 @@ class ClarificationQuestion(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_clarification_questions_project_id", "project_id"),
         Index("ix_clarification_questions_project_status", "project_id", "status"),
+        Index("ix_clarification_questions_requirement_id", "requirement_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -203,6 +205,7 @@ class BriefVersion(Base):
     __tablename__ = "brief_versions"
     __table_args__ = (
         Index("ix_brief_versions_brief_id", "brief_id"),
+        Index("ix_brief_versions_parent_version_id", "parent_version_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -221,6 +224,7 @@ class BriefDecision(Base):
     __tablename__ = "brief_decisions"
     __table_args__ = (
         Index("ix_brief_decisions_brief_id", "brief_id"),
+        Index("ix_brief_decisions_version_id", "version_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
